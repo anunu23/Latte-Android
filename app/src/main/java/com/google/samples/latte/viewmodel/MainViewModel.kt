@@ -90,7 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut(context: Context) {
         viewModelScope.launch {
-            currentUser.value?.let { repository.leaveActiveSyncRoom(it.uid) }
+            currentUser.value?.let { repository.leaveActiveSyncRoom(it) }
             authRepository.signOut(context)
         }
     }

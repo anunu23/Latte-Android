@@ -193,13 +193,14 @@ fun LatteAppRoot(vm: MainViewModel) {
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action == MusicPlaybackService.BROADCAST_CONTROL && cur != null && loggedInUser != null) {
+                val activeUser = currentUser
+                if (intent?.action == MusicPlaybackService.BROADCAST_CONTROL && cur != null && activeUser != null) {
                     val nextPlay = intent.getBooleanExtra(MusicPlaybackService.EXTRA_IS_PLAYING, true)
                     vm.repository.updateSyncPlayback(
                         roomId = cur.roomId,
                         isPlaying = nextPlay,
                         positionSeconds = cur.expectedPositionNow(serverOffsetMs),
-                        actorUid = loggedInUser.uid
+                        actorUid = activeUser.uid
                     )
                 }
             }
@@ -411,7 +412,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                                                 roomId = syncState.roomId,
                                                 isPlaying = nextPlay,
                                                 positionSeconds = currentSec,
-                                                actorUid = loggedInUser.uid
+                                                actorUid = activeUser.uid
                                             )
                                         },
                                         onReSyncNow = { sec ->
@@ -419,7 +420,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                                                 roomId = syncState.roomId,
                                                 isPlaying = syncState.isPlaying,
                                                 positionSeconds = sec,
-                                                actorUid = loggedInUser.uid
+                                                actorUid = activeUser.uid
                                             )
                                             vm.showMessage("Đã đồng bộ lại thời gian phát cho cả phòng!")
                                         },
