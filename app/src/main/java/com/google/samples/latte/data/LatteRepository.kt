@@ -1,0 +1,782 @@
+package com.google.samples.latte.data
+
+import android.content.Context
+import com.google.firebase.FirebaseApp
+import com.google.firebase.database.DataSnapshot
+import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ValueEventListener
+import com.google.samples.latte.model.ChatConversation
+import com.google.samples.latte.model.ChatMessage
+import com.google.samples.latte.model.FeedPost
+import com.google.samples.latte.model.ListeningBox
+import com.google.samples.latte.model.MessageType
+import com.google.samples.latte.model.MusicSourceType
+import com.google.samples.latte.model.MusicTrack
+import com.google.samples.latte.model.PostComment
+import com.google.samples.latte.model.SyncPlaybackState
+import com.google.samples.latte.model.UserProfile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.UUID
+
+/**
+ * Kho dữ liệu trung tâm hỗ trợ đồng bộ Thời gian thực (Firebase Realtime DB cho phòng nhạc +
+ * Reactive StateFlows cho UI mượt mà chuẩn 120Hz của Google).
+ */
+class LatteRepository(context: Context) {
+
+    private val hasFirebase = FirebaseApp.getApps(context).isNotEmpty()
+    private val _serverClockOffsetMs = MutableStateFlow(0L)
+    val serverClockOffsetMs: StateFlow<Long> = _serverClockOffsetMs.asStateFlow()
+
+    // Người dùng mẫu cho không gian mạng xã hội sống động
+    private val userLanAnh = UserProfile(
+        uid = "u_lananh",
+        displayName = "Lan Anh",
+        email = "lananh.music@gmail.com",
+        avatarUrl = "https://i.pravatar.cc/250?img=47",
+        bio = "Nghiện Indie Việt & Lofi đêm mưa 🌧️",
+        isOnline = true,
+        nowListeningTitle = "Lạ Lùng - Vũ."
+    )
+    private val userHoangNam = UserProfile(
+        uid = "u_hoangnam",
+        displayName = "Hoàng Nam",
+        email = "nam.dev@gmail.com",
+        avatarUrl = "https://i.pravatar.cc/250?img=12",
+        bio = "Code đêm cùng YouTube Music 🎧",
+        isOnline = true,
+        nowListeningTitle = "lofi hip hop radio"
+    )
+    private val userThaoVy = UserProfile(
+        uid = "u_thaovy",
+        displayName = "Thảo Vy",
+        email = "thaovy.art@gmail.com",
+        avatarUrl = "https://i.pravatar.cc/250?img=32",
+        bio = "Acoustic & Chill Vibes ☕",
+        isOnline = true
+    )
+    private val userQuocanh = UserProfile(
+        uid = "u_quocanh",
+        displayName = "Quốc Anh",
+        email = "quocanh.hn@gmail.com",
+        avatarUrl = "https://i.pravatar.cc/250?img=59",
+        bio = "Thích chia sẻ playlist hay mỗi tối",
+        isOnline = false
+    )
+
+    private val sampleTrackLofi = MusicTrack(
+        videoId = "jfKfPfyJRdk",
+        title = "lofi hip hop radio 📚 beats to relax/study to",
+        artist = "Lofi Girl",
+        thumbnailUrl = "https://i.ytimg.com/vi/jfKfPfyJRdk/hqdefault.jpg",
+        sourceType = MusicSourceType.YOUTUBE_MUSIC,
+        originalUrl = "https://music.youtube.com/watch?v=jfKfPfyJRdk",
+        addedByUid = userLanAnh.uid,
+        addedByName = userLanAnh.displayName
+    )
+
+    private val sampleTrackIndie = MusicTrack(
+        videoId = "F5tS5m86bOI",
+        title = "Lạ Lùng",
+        artist = "Vũ.",
+        thumbnailUrl = "https://i.ytimg.com/vi/F5tS5m86bOI/hqdefault.jpg",
+        sourceType = MusicSourceType.YOUTUBE_MUSIC,
+        originalUrl = "https://music.youtube.com/watch?v=F5tS5m86bOI",
+        addedByUid = userHoangNam.uid,
+        addedByName = userHoangNam.displayName
+    )
+
+    private val sampleTrackSynth = MusicTrack(
+        videoId = "4xDzrJKXOOY",
+        title = "synthwave radio 🌌 beats to chill/game to",
+        artist = "Lofi Girl Synthwave",
+        thumbnailUrl = "https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg",
+        sourceType = MusicSourceType.YOUTUBE,
+        originalUrl = "https://www.youtube.com/watch?v=4xDzrJKXOOY",
+        addedByUid = userThaoVy.uid,
+        addedByName = userThaoVy.displayName
+    )
+
+    private val sampleTrackJazz = MusicTrack(
+        videoId = "Dx5qFachd3A",
+        title = "Relaxing Jazz Piano Radio - Slow Jazz Music",
+        artist = "Cafe Music BGM",
+        thumbnailUrl = "https://i.ytimg.com/vi/Dx5qFachd3A/hqdefault.jpg",
+        sourceType = MusicSourceType.YOUTUBE_MUSIC,
+        originalUrl = "https://music.youtube.com/watch?v=Dx5qFachd3A",
+        addedByUid = userQuocanh.uid,
+        addedByName = userQuocanh.displayName
+    )
+
+    // 1. BẢNG TIN (FEED)
+    private val _posts = MutableStateFlow(
+        listOf(
+            FeedPost(
+                id = "post_1",
+                author = userLanAnh,
+                text = "Đêm Hà Nội se lạnh, mở một chút Lofi trên YouTube Music rồi ngắm phố phường. Ai đang thức nghe chung không? ✨🎧",
+                imageUrls = listOf(
+                    "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=900",
+                    "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=900"
+                ),
+                attachedTrack = sampleTrackLofi,
+                likedByUids = listOf(userHoangNam.uid, userThaoVy.uid),
+                comments = listOf(
+                    PostComment(
+                        id = "c_1",
+                        postId = "post_1",
+                        author = userHoangNam,
+                        text = "Beat này nghe tập trung code cực kỳ luôn!",
+                        createdAtEpochMs = System.currentTimeMillis() - 900_000L
+                    )
+                ),
+                shareCount = 5,
+                createdAtEpochMs = System.currentTimeMillis() - 1_800_000L
+            ),
+            FeedPost(
+                id = "post_2",
+                author = userHoangNam,
+                text = "Góc làm việc cuối tuần. Mình vừa tạo một Ô nghe nhạc bên tab Kết nối, mọi người ghé vào nghe chung cho vui nhé!",
+                imageUrls = listOf(
+                    "https://images.unsplash.com/photo-1498050108023-c5249f4df085?w=900"
+                ),
+                attachedTrack = sampleTrackSynth,
+                likedByUids = listOf(userLanAnh.uid),
+                comments = emptyList(),
+                shareCount = 2,
+                createdAtEpochMs = System.currentTimeMillis() - 7_200_000L
+            ),
+            FeedPost(
+                id = "post_3",
+                author = userThaoVy,
+                text = "Âm nhạc luôn là cách nhanh nhất để hai người lạ hiểu được tâm trạng của nhau mà không cần nói một lời nào.",
+                imageUrls = emptyList(),
+                attachedTrack = sampleTrackJazz,
+                likedByUids = listOf(userLanAnh.uid, userHoangNam.uid, userQuocanh.uid),
+                comments = emptyList(),
+                shareCount = 9,
+                createdAtEpochMs = System.currentTimeMillis() - 14_400_000L
+            )
+        )
+    )
+    val posts: StateFlow<List<FeedPost>> = _posts.asStateFlow()
+
+    // 2. TRÒ CHUYỆN (CONVERSATIONS & MESSAGES)
+    private val _conversations = MutableStateFlow(
+        listOf(
+            ChatConversation(
+                id = "conv_lananh",
+                partner = userLanAnh,
+                lastMessagePreview = "🎧 Đang đồng bộ: lofi hip hop radio",
+                lastUpdatedEpochMs = System.currentTimeMillis() - 120_000L,
+                unreadCount = 1,
+                syncRoomId = "sync_conv_lananh"
+            ),
+            ChatConversation(
+                id = "conv_hoangnam",
+                partner = userHoangNam,
+                lastMessagePreview = "Gửi link YT Music bài mới đi bro!",
+                lastUpdatedEpochMs = System.currentTimeMillis() - 3_600_000L,
+                unreadCount = 0,
+                syncRoomId = "sync_conv_hoangnam"
+            ),
+            ChatConversation(
+                id = "conv_thaovy",
+                partner = userThaoVy,
+                lastMessagePreview = "Đã gửi một ảnh GIF",
+                lastUpdatedEpochMs = System.currentTimeMillis() - 18_000_000L,
+                unreadCount = 0,
+                syncRoomId = "sync_conv_thaovy"
+            )
+        )
+    )
+    val conversations: StateFlow<List<ChatConversation>> = _conversations.asStateFlow()
+
+    private val _messagesByConv = MutableStateFlow<Map<String, List<ChatMessage>>>(
+        mapOf(
+            "conv_lananh" to listOf(
+                ChatMessage(
+                    id = "m_1",
+                    conversationId = "conv_lananh",
+                    sender = userLanAnh,
+                    type = MessageType.TEXT,
+                    text = "Chào bạn! Tối nay nghe chung list YouTube Music này với mình không?",
+                    createdAtEpochMs = System.currentTimeMillis() - 600_000L
+                ),
+                ChatMessage(
+                    id = "m_2",
+                    conversationId = "conv_lananh",
+                    sender = userLanAnh,
+                    type = MessageType.STICKER,
+                    stickerEmoji = "🎧",
+                    stickerLabel = "Đang phiêu",
+                    createdAtEpochMs = System.currentTimeMillis() - 540_000L
+                ),
+                ChatMessage(
+                    id = "m_3",
+                    conversationId = "conv_lananh",
+                    sender = userLanAnh,
+                    type = MessageType.MUSIC_SYNC,
+                    text = "Đã bật đồng bộ nhạc trực tiếp",
+                    attachedTrack = sampleTrackLofi,
+                    createdAtEpochMs = System.currentTimeMillis() - 120_000L
+                )
+            ),
+            "conv_hoangnam" to listOf(
+                ChatMessage(
+                    id = "m_4",
+                    conversationId = "conv_hoangnam",
+                    sender = userHoangNam,
+                    type = MessageType.TEXT,
+                    text = "Gửi link YT Music bài mới đi bro!",
+                    createdAtEpochMs = System.currentTimeMillis() - 3_600_000L
+                )
+            ),
+            "conv_thaovy" to listOf(
+                ChatMessage(
+                    id = "m_5",
+                    conversationId = "conv_thaovy",
+                    sender = userThaoVy,
+                    type = MessageType.GIF,
+                    mediaUrl = MediaCatalog.trendingGifs.first().url,
+                    text = "Mèo nghe nhạc gật gù",
+                    createdAtEpochMs = System.currentTimeMillis() - 18_000_000L
+                )
+            )
+        )
+    )
+    val messagesByConv: StateFlow<Map<String, List<ChatMessage>>> = _messagesByConv.asStateFlow()
+
+    // 3. KẾT NỐI - Ô NGHE NHẠC (2-COLUMN GRID WITH MYSTERY / GUEST AVATAR)
+    private val _listeningBoxes = MutableStateFlow(
+        listOf(
+            ListeningBox(
+                id = "box_1",
+                host = userLanAnh,
+                guest = null, // Chưa có ai bấm vào -> Hiển thị Avatar Bí Ẩn (?)
+                track = sampleTrackLofi,
+                vibeTag = "Lofi học bài",
+                inviteNote = "Tìm một bạn lạ cùng học bài & chạy deadline tối nay 📚",
+                syncRoomId = "sync_box_1",
+                createdAtEpochMs = System.currentTimeMillis() - 300_000L
+            ),
+            ListeningBox(
+                id = "box_2",
+                host = userHoangNam,
+                guest = null, // Chưa có ai bấm vào -> Hiển thị Avatar Bí Ẩn (?)
+                track = sampleTrackIndie,
+                vibeTag = "Indie Việt",
+                inviteNote = "Fan của Vũ. vào nghe cùng mình nhé!",
+                syncRoomId = "sync_box_2",
+                createdAtEpochMs = System.currentTimeMillis() - 650_000L
+            ),
+            ListeningBox(
+                id = "box_3",
+                host = userThaoVy,
+                guest = userQuocanh, // Đã có người bấm vào -> Hiển thị Avatar của người nghe cùng!
+                track = sampleTrackJazz,
+                vibeTag = "Chill đêm khuya",
+                inviteNote = "Jazz piano nhẹ nhàng thư giãn đầu óc ☕",
+                syncRoomId = "sync_box_3",
+                createdAtEpochMs = System.currentTimeMillis() - 1_200_000L
+            ),
+            ListeningBox(
+                id = "box_4",
+                host = userQuocanh,
+                guest = null, // Chưa có ai bấm vào -> Hiển thị Avatar Bí Ẩn (?)
+                track = sampleTrackSynth,
+                vibeTag = "US-UK",
+                inviteNote = "Synthwave xuyên màn đêm 🌌 Bấm vào nghe cùng!",
+                syncRoomId = "sync_box_4",
+                createdAtEpochMs = System.currentTimeMillis() - 2_400_000L
+            )
+        )
+    )
+    val listeningBoxes: StateFlow<List<ListeningBox>> = _listeningBoxes.asStateFlow()
+
+    // 4. TRẠNG THÁI ĐỒNG BỘ NHẠC THỜI GIAN THỰC (SYNC ROOMS)
+    private val _syncRooms = MutableStateFlow<Map<String, SyncPlaybackState>>(
+        mapOf(
+            "sync_conv_lananh" to SyncPlaybackState(
+                roomId = "sync_conv_lananh",
+                roomLabel = "Trò chuyện cùng Lan Anh",
+                currentTrack = sampleTrackLofi,
+                queue = listOf(sampleTrackLofi, sampleTrackIndie),
+                isPlaying = true,
+                positionSeconds = 18f,
+                lastUpdatedEpochMs = System.currentTimeMillis(),
+                updatedByUid = userLanAnh.uid,
+                listenerProfiles = listOf(userLanAnh)
+            ),
+            "sync_box_1" to SyncPlaybackState(
+                roomId = "sync_box_1",
+                roomLabel = "Ô nghe nhạc • Lan Anh",
+                currentTrack = sampleTrackLofi,
+                queue = listOf(sampleTrackLofi),
+                isPlaying = true,
+                positionSeconds = 42f,
+                lastUpdatedEpochMs = System.currentTimeMillis(),
+                updatedByUid = userLanAnh.uid,
+                listenerProfiles = listOf(userLanAnh)
+            ),
+            "sync_box_2" to SyncPlaybackState(
+                roomId = "sync_box_2",
+                roomLabel = "Ô nghe nhạc • Hoàng Nam",
+                currentTrack = sampleTrackIndie,
+                queue = listOf(sampleTrackIndie),
+                isPlaying = true,
+                positionSeconds = 65f,
+                lastUpdatedEpochMs = System.currentTimeMillis(),
+                updatedByUid = userHoangNam.uid,
+                listenerProfiles = listOf(userHoangNam)
+            ),
+            "sync_box_3" to SyncPlaybackState(
+                roomId = "sync_box_3",
+                roomLabel = "Ô nghe nhạc • Thảo Vy & Quốc Anh",
+                currentTrack = sampleTrackJazz,
+                queue = listOf(sampleTrackJazz),
+                isPlaying = true,
+                positionSeconds = 95f,
+                lastUpdatedEpochMs = System.currentTimeMillis(),
+                updatedByUid = userThaoVy.uid,
+                listenerProfiles = listOf(userThaoVy, userQuocanh)
+            ),
+            "sync_box_4" to SyncPlaybackState(
+                roomId = "sync_box_4",
+                roomLabel = "Ô nghe nhạc • Quốc Anh",
+                currentTrack = sampleTrackSynth,
+                queue = listOf(sampleTrackSynth),
+                isPlaying = true,
+                positionSeconds = 12f,
+                lastUpdatedEpochMs = System.currentTimeMillis(),
+                updatedByUid = userQuocanh.uid,
+                listenerProfiles = listOf(userQuocanh)
+            )
+        )
+    )
+    val syncRooms: StateFlow<Map<String, SyncPlaybackState>> = _syncRooms.asStateFlow()
+
+    private val _activeSyncRoomId = MutableStateFlow<String?>(null)
+    val activeSyncRoomId: StateFlow<String?> = _activeSyncRoomId.asStateFlow()
+
+    init {
+        if (hasFirebase) {
+            observeFirebaseClockOffset()
+        }
+    }
+
+    private fun observeFirebaseClockOffset() {
+        try {
+            val offsetRef = FirebaseDatabase.getInstance().getReference(".info/serverTimeOffset")
+            offsetRef.addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val offset = snapshot.getValue(Long::class.java) ?: 0L
+                    _serverClockOffsetMs.value = offset
+                }
+
+                override fun onCancelled(error: DatabaseError) = Unit
+            })
+        } catch (_: Exception) {
+        }
+    }
+
+    // ================= FEED ACTIONS =================
+
+    fun createPost(
+        author: UserProfile,
+        text: String,
+        imageUrls: List<String>,
+        attachedTrack: MusicTrack?
+    ) {
+        val newPost = FeedPost(
+            id = "post_${UUID.randomUUID().toString().take(8)}",
+            author = author,
+            text = text.trim(),
+            imageUrls = imageUrls,
+            attachedTrack = attachedTrack,
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        _posts.update { listOf(newPost) + it }
+    }
+
+    fun toggleLikePost(postId: String, userUid: String) {
+        _posts.update { current ->
+            current.map { post ->
+                if (post.id != postId) post
+                else {
+                    val updatedLikes = if (userUid in post.likedByUids) {
+                        post.likedByUids - userUid
+                    } else {
+                        post.likedByUids + userUid
+                    }
+                    post.copy(likedByUids = updatedLikes)
+                }
+            }
+        }
+    }
+
+    fun addComment(postId: String, author: UserProfile, text: String) {
+        if (text.isBlank()) return
+        val comment = PostComment(
+            id = "cmt_${UUID.randomUUID().toString().take(8)}",
+            postId = postId,
+            author = author,
+            text = text.trim(),
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        _posts.update { current ->
+            current.map { post ->
+                if (post.id == postId) post.copy(comments = post.comments + comment) else post
+            }
+        }
+    }
+
+    fun incrementShareCount(postId: String) {
+        _posts.update { current ->
+            current.map { post ->
+                if (post.id == postId) post.copy(shareCount = post.shareCount + 1) else post
+            }
+        }
+    }
+
+    // ================= CHAT & SYNCED MUSIC ACTIONS =================
+
+    fun sendMessage(
+        conversationId: String,
+        sender: UserProfile,
+        type: MessageType,
+        text: String = "",
+        mediaUrl: String = "",
+        stickerEmoji: String = "",
+        stickerLabel: String = "",
+        attachedTrack: MusicTrack? = null
+    ) {
+        val message = ChatMessage(
+            id = "msg_${UUID.randomUUID().toString().take(8)}",
+            conversationId = conversationId,
+            sender = sender,
+            type = type,
+            text = text,
+            mediaUrl = mediaUrl,
+            stickerEmoji = stickerEmoji,
+            stickerLabel = stickerLabel,
+            attachedTrack = attachedTrack,
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        _messagesByConv.update { map ->
+            val existing = map[conversationId].orEmpty()
+            map + (conversationId to (existing + message))
+        }
+
+        val preview = when (type) {
+            MessageType.TEXT -> text
+            MessageType.IMAGE -> "📷 Đã gửi một hình ảnh"
+            MessageType.VIDEO -> "🎬 Đã gửi một video"
+            MessageType.STICKER -> "$stickerEmoji Nhãn dán: $stickerLabel"
+            MessageType.GIF -> "GIF • ${text.ifBlank { "Ảnh động" }}"
+            MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
+        }
+        _conversations.update { list ->
+            list.map { conv ->
+                if (conv.id == conversationId) {
+                    conv.copy(
+                        lastMessagePreview = preview,
+                        lastUpdatedEpochMs = System.currentTimeMillis(),
+                        unreadCount = 0
+                    )
+                } else conv
+            }.sortedByDescending { it.lastUpdatedEpochMs }
+        }
+    }
+
+    fun toggleMessageReaction(conversationId: String, messageId: String, userUid: String, emoji: String) {
+        _messagesByConv.update { map ->
+            val msgs = map[conversationId].orEmpty().map { msg ->
+                if (msg.id != messageId) msg
+                else {
+                    val nextReactions = msg.reactions.toMutableMap()
+                    if (nextReactions[userUid] == emoji) nextReactions.remove(userUid)
+                    else nextReactions[userUid] = emoji
+                    msg.copy(reactions = nextReactions)
+                }
+            }
+            map + (conversationId to msgs)
+        }
+    }
+
+    fun markConversationRead(conversationId: String) {
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(unreadCount = 0) else it }
+        }
+    }
+
+    fun startOrOpenDirectChat(partner: UserProfile): ChatConversation {
+        val existing = _conversations.value.find { it.partner.uid == partner.uid }
+        if (existing != null) return existing
+
+        val convId = "conv_${partner.uid}"
+        val syncId = "sync_$convId"
+        val newConv = ChatConversation(
+            id = convId,
+            partner = partner,
+            lastMessagePreview = "Đã kết nối từ Ô nghe nhạc ✨",
+            lastUpdatedEpochMs = System.currentTimeMillis(),
+            unreadCount = 0,
+            syncRoomId = syncId
+        )
+        _conversations.update { listOf(newConv) + it }
+        return newConv
+    }
+
+    // ================= MUSIC TIME-SYNC ENGINE =================
+
+    fun joinSyncRoom(roomId: String, roomLabel: String, user: UserProfile, initialTrack: MusicTrack? = null) {
+        _syncRooms.update { rooms ->
+            val existing = rooms[roomId]
+            val updated = if (existing != null) {
+                val listeners = (existing.listenerProfiles.filterNot { it.uid == user.uid } + user)
+                existing.copy(
+                    listenerProfiles = listeners,
+                    currentTrack = existing.currentTrack ?: initialTrack
+                )
+            } else {
+                SyncPlaybackState(
+                    roomId = roomId,
+                    roomLabel = roomLabel,
+                    currentTrack = initialTrack,
+                    queue = listOfNotNull(initialTrack),
+                    isPlaying = initialTrack != null,
+                    positionSeconds = 0f,
+                    lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
+                    updatedByUid = user.uid,
+                    listenerProfiles = listOf(user)
+                )
+            }
+            pushRoomToFirebaseIfConfigured(updated)
+            rooms + (roomId to updated)
+        }
+        _activeSyncRoomId.value = roomId
+    }
+
+    fun playTrackInSyncRoom(
+        roomId: String,
+        roomLabel: String,
+        track: MusicTrack,
+        actor: UserProfile,
+        playImmediately: Boolean = true
+    ) {
+        _syncRooms.update { rooms ->
+            val existing = rooms[roomId]
+            val nextQueue = if (existing == null) {
+                listOf(track)
+            } else if (existing.queue.any { it.videoId == track.videoId }) {
+                existing.queue
+            } else {
+                existing.queue + track
+            }
+            val nextState = SyncPlaybackState(
+                roomId = roomId,
+                roomLabel = existing?.roomLabel?.ifBlank { roomLabel } ?: roomLabel,
+                currentTrack = if (playImmediately || existing?.currentTrack == null) track else existing.currentTrack,
+                queue = nextQueue,
+                isPlaying = if (playImmediately) true else (existing?.isPlaying ?: true),
+                positionSeconds = if (playImmediately) 0f else (existing?.expectedPositionNow(_serverClockOffsetMs.value) ?: 0f),
+                lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
+                updatedByUid = actor.uid,
+                listenerProfiles = (existing?.listenerProfiles.orEmpty().filterNot { it.uid == actor.uid } + actor)
+            )
+            pushRoomToFirebaseIfConfigured(nextState)
+            rooms + (roomId to nextState)
+        }
+        _activeSyncRoomId.value = roomId
+    }
+
+    fun updateSyncPlayback(roomId: String, isPlaying: Boolean, positionSeconds: Float, actorUid: String) {
+        _syncRooms.update { rooms ->
+            val existing = rooms[roomId] ?: return@update rooms
+            val updated = existing.copy(
+                isPlaying = isPlaying,
+                positionSeconds = positionSeconds.coerceAtLeast(0f),
+                lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
+                updatedByUid = actorUid
+            )
+            pushRoomToFirebaseIfConfigured(updated)
+            rooms + (roomId to updated)
+        }
+    }
+
+    fun skipToNextInQueue(roomId: String, actorUid: String) {
+        _syncRooms.update { rooms ->
+            val existing = rooms[roomId] ?: return@update rooms
+            if (existing.queue.size <= 1) return@update rooms
+            val currentIdx = existing.queue.indexOfFirst { it.videoId == existing.currentTrack?.videoId }
+            val nextTrack = existing.queue[(currentIdx + 1) % existing.queue.size]
+            val updated = existing.copy(
+                currentTrack = nextTrack,
+                isPlaying = true,
+                positionSeconds = 0f,
+                lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
+                updatedByUid = actorUid
+            )
+            pushRoomToFirebaseIfConfigured(updated)
+            rooms + (roomId to updated)
+        }
+    }
+
+    fun leaveActiveSyncRoom(userUid: String) {
+        val roomId = _activeSyncRoomId.value ?: return
+        _syncRooms.update { rooms ->
+            val existing = rooms[roomId] ?: return@update rooms
+            rooms + (roomId to existing.copy(
+                listenerProfiles = existing.listenerProfiles.filterNot { it.uid == userUid }
+            ))
+        }
+        _activeSyncRoomId.value = null
+    }
+
+    private fun pushRoomToFirebaseIfConfigured(state: SyncPlaybackState) {
+        if (!hasFirebase) return
+        try {
+            val ref = FirebaseDatabase.getInstance().getReference("sync_rooms/${state.roomId}")
+            ref.setValue(
+                mapOf(
+                    "roomId" to state.roomId,
+                    "videoId" to (state.currentTrack?.videoId ?: ""),
+                    "title" to (state.currentTrack?.title ?: ""),
+                    "artist" to (state.currentTrack?.artist ?: ""),
+                    "isPlaying" to state.isPlaying,
+                    "positionSeconds" to state.positionSeconds,
+                    "lastUpdatedEpochMs" to state.lastUpdatedEpochMs,
+                    "updatedByUid" to state.updatedByUid
+                )
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    // ================= CONNECT (Ô NGHE NHẠC VỚI NGƯỜI LẠ) =================
+
+    fun createListeningBox(
+        host: UserProfile,
+        track: MusicTrack,
+        vibeTag: String,
+        inviteNote: String
+    ): ListeningBox {
+        val boxId = "box_${UUID.randomUUID().toString().take(8)}"
+        val syncRoomId = "sync_$boxId"
+        val newBox = ListeningBox(
+            id = boxId,
+            host = host,
+            guest = null, // Khởi tạo với Avatar Bí Ẩn (?) chờ người lạ bấm vào
+            track = track,
+            vibeTag = vibeTag,
+            inviteNote = inviteNote.ifBlank { "Vào nghe cùng mình bài này nhé!" },
+            syncRoomId = syncRoomId,
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        _listeningBoxes.update { listOf(newBox) + it }
+        joinSyncRoom(
+            roomId = syncRoomId,
+            roomLabel = "Ô nghe nhạc • ${host.displayName}",
+            user = host,
+            initialTrack = track
+        )
+        return newBox
+    }
+
+    /**
+     * Khi người dùng bấm vào Ô nghe nhạc của người lạ:
+     * - Nếu chưa có người nghe cùng (guest == null) và người bấm không phải chủ phòng -> cập nhật Avatar người nghe cùng!
+     * - Đồng bộ hóa thời gian phát nhạc của cả 2 người.
+     */
+    fun enterListeningBox(boxId: String, user: UserProfile): ListeningBox? {
+        var entered: ListeningBox? = null
+        _listeningBoxes.update { list ->
+            list.map { box ->
+                if (box.id != boxId) box
+                else {
+                    val updatedBox = if (box.host.uid != user.uid && (box.guest == null || box.guest.uid == user.uid)) {
+                        box.copy(guest = user)
+                    } else {
+                        box
+                    }
+                    entered = updatedBox
+                    updatedBox
+                }
+            }
+        }
+        entered?.let { box ->
+            val label = if (box.guest != null) {
+                "Ô nghe nhạc • ${box.host.displayName} & ${box.guest.displayName}"
+            } else {
+                "Ô nghe nhạc • ${box.host.displayName}"
+            }
+            joinSyncRoom(
+                roomId = box.syncRoomId,
+                roomLabel = label,
+                user = user,
+                initialTrack = box.track
+            )
+        }
+        return entered
+    }
+
+    fun leaveListeningBox(boxId: String, userUid: String) {
+        _listeningBoxes.update { list ->
+            list.map { box ->
+                if (box.id == boxId && box.guest?.uid == userUid) {
+                    // Trả lại trạng thái Avatar Bí Ẩn khi người nghe cùng rời ô
+                    box.copy(guest = null)
+                } else {
+                    box
+                }
+            }
+        }
+    }
+
+    fun sendBoxReaction(boxId: String, emoji: String) {
+        _listeningBoxes.update { list ->
+            list.map { box ->
+                if (box.id == boxId) {
+                    box.copy(floatingEmojis = (box.floatingEmojis + emoji).takeLast(12))
+                } else box
+            }
+        }
+    }
+
+    fun sendBoxQuickMessage(boxId: String, sender: UserProfile, text: String) {
+        if (text.isBlank()) return
+        val msg = ChatMessage(
+            id = "bmsg_${UUID.randomUUID().toString().take(8)}",
+            conversationId = boxId,
+            sender = sender,
+            type = MessageType.TEXT,
+            text = text.trim(),
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        _listeningBoxes.update { list ->
+            list.map { box ->
+                if (box.id == boxId) box.copy(roomMessages = box.roomMessages + msg) else box
+            }
+        }
+    }
+
+    fun changeBoxTrack(boxId: String, newTrack: MusicTrack, actor: UserProfile) {
+        var syncId: String? = null
+        var label = ""
+        _listeningBoxes.update { list ->
+            list.map { box ->
+                if (box.id == boxId) {
+                    syncId = box.syncRoomId
+                    label = "Ô nghe nhạc • ${box.host.displayName}"
+                    box.copy(track = newTrack)
+                } else box
+            }
+        }
+        syncId?.let { playTrackInSyncRoom(it, label, newTrack, actor, playImmediately = true) }
+    }
+}

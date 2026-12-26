@@ -1,0 +1,131 @@
+package com.google.samples.latte.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class MusicSourceType {
+    YOUTUBE,
+    YOUTUBE_MUSIC
+}
+
+@Serializable
+data class UserProfile(
+    val uid: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val avatarUrl: String = "",
+    val bio: String = "Yêu âm nhạc & kết nối cảm xúc",
+    val isOnline: Boolean = true,
+    val nowListeningTitle: String? = null
+)
+
+@Serializable
+data class MusicTrack(
+    val videoId: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val thumbnailUrl: String = "",
+    val sourceType: MusicSourceType = MusicSourceType.YOUTUBE_MUSIC,
+    val originalUrl: String = "",
+    val addedByUid: String = "",
+    val addedByName: String = ""
+)
+
+@Serializable
+data class SyncPlaybackState(
+    val roomId: String = "",
+    val roomLabel: String = "",
+    val currentTrack: MusicTrack? = null,
+    val queue: List<MusicTrack> = emptyList(),
+    val isPlaying: Boolean = true,
+    val positionSeconds: Float = 0f,
+    val lastUpdatedEpochMs: Long = System.currentTimeMillis(),
+    val updatedByUid: String = "",
+    val listenerProfiles: List<UserProfile> = emptyList()
+) {
+    /**
+     * Tính toán vị trí phát đồng bộ thời gian thực (bù độ trễ mạng & thời gian trôi qua).
+     */
+    fun expectedPositionNow(serverClockOffsetMs: Long = 0L): Float {
+        if (!isPlaying || currentTrack == null) return positionSeconds
+        val nowServerMs = System.currentTimeMillis() + serverClockOffsetMs
+        val elapsedSec = ((nowServerMs - lastUpdatedEpochMs).coerceAtLeast(0L)) / 1000f
+        return (positionSeconds + elapsedSec).coerceAtLeast(0f)
+    }
+}
+
+@Serializable
+data class PostComment(
+    val id: String = "",
+    val postId: String = "",
+    val author: UserProfile = UserProfile(),
+    val text: String = "",
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class FeedPost(
+    val id: String = "",
+    val author: UserProfile = UserProfile(),
+    val text: String = "",
+    val imageUrls: List<String> = emptyList(),
+    val attachedTrack: MusicTrack? = null,
+    val likedByUids: List<String> = emptyList(),
+    val comments: List<PostComment> = emptyList(),
+    val shareCount: Int = 0,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class MessageType {
+    TEXT,
+    IMAGE,
+    VIDEO,
+    STICKER,
+    GIF,
+    MUSIC_SYNC
+}
+
+@Serializable
+data class ChatMessage(
+    val id: String = "",
+    val conversationId: String = "",
+    val sender: UserProfile = UserProfile(),
+    val type: MessageType = MessageType.TEXT,
+    val text: String = "",
+    val mediaUrl: String = "",
+    val stickerEmoji: String = "",
+    val stickerLabel: String = "",
+    val attachedTrack: MusicTrack? = null,
+    val reactions: Map<String, String> = emptyMap(),
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class ChatConversation(
+    val id: String = "",
+    val partner: UserProfile = UserProfile(),
+    val lastMessagePreview: String = "",
+    val lastUpdatedEpochMs: Long = System.currentTimeMillis(),
+    val unreadCount: Int = 0,
+    val syncRoomId: String = ""
+)
+
+/**
+ * Ô nghe nhạc (Kết nối với người lạ):
+ * - host: Avatar của người mời nghe nhạc.
+ * - guest: null => hiển thị Avatar bí ẩn (?); khác null => hiển thị Avatar của người nghe cùng.
+ */
+@Serializable
+data class ListeningBox(
+    val id: String = "",
+    val host: UserProfile = UserProfile(),
+    val guest: UserProfile? = null,
+    val track: MusicTrack = MusicTrack(),
+    val vibeTag: String = "Chill đêm khuya",
+    val inviteNote: String = "Nghe chung bài này với mình nhé!",
+    val syncRoomId: String = "",
+    val floatingEmojis: List<String> = emptyList(),
+    val roomMessages: List<ChatMessage> = emptyList(),
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)

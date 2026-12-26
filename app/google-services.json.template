@@ -1,0 +1,9 @@
+{
+  "_huong_dan": "Tai file google-services.json tu Firebase Console (dang ky package com.google.samples.latte + SHA-1), doi ten thanh google-services.json dat tai app/google-services.json.",
+  "project_info": {
+    "project_number": "000000000000",
+    "firebase_url": "https://latte-app-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "latte-app",
+    "storage_bucket": "latte-app.appspot.com"
+  }
+}

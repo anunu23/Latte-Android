@@ -1,0 +1,233 @@
+package com.google.samples.latte.viewmodel
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.samples.latte.data.AuthRepository
+import com.google.samples.latte.data.LatteRepository
+import com.google.samples.latte.model.ChatConversation
+import com.google.samples.latte.model.ListeningBox
+import com.google.samples.latte.model.MessageType
+import com.google.samples.latte.model.MusicTrack
+import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.util.YouTubeLinkParser
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    val authRepository = AuthRepository()
+    val repository = LatteRepository(application)
+
+    val currentUser = authRepository.currentUser
+    val posts = repository.posts
+    val conversations = repository.conversations
+    val messagesByConv = repository.messagesByConv
+    val listeningBoxes = repository.listeningBoxes
+    val syncRooms = repository.syncRooms
+    val activeSyncRoomId = repository.activeSyncRoomId
+    val serverClockOffsetMs = repository.serverClockOffsetMs
+
+    val activeSyncState = combine(syncRooms, activeSyncRoomId) { rooms, activeId ->
+        activeId?.let { rooms[it] }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _useDynamicColor = MutableStateFlow(true)
+    val useDynamicColor: StateFlow<Boolean> = _useDynamicColor.asStateFlow()
+
+    private val _darkThemeOverride = MutableStateFlow<Boolean?>(null)
+    val darkThemeOverride: StateFlow<Boolean?> = _darkThemeOverride.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _isResolvingLink = MutableStateFlow(false)
+    val isResolvingLink: StateFlow<Boolean> = _isResolvingLink.asStateFlow()
+
+    init {
+        authRepository.checkExistingSession(application)
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun showMessage(msg: String) {
+        _snackbarMessage.value = msg
+    }
+
+    fun toggleDynamicColor(enabled: Boolean) {
+        _useDynamicColor.value = enabled
+    }
+
+    fun setDarkThemeOverride(dark: Boolean?) {
+        _darkThemeOverride.value = dark
+    }
+
+    // AUTH
+    fun signInWithGoogle(activityContext: Context) {
+        viewModelScope.launch {
+            val result = authRepository.signInWithGoogleGmail(activityContext)
+            result.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Không thể đăng nhập Google"
+            }
+        }
+    }
+
+    fun signInDemoGmail(name: String, email: String) {
+        authRepository.signInDemoGmail(name, email)
+        _snackbarMessage.value = "Chào mừng $name đã đăng nhập!"
+    }
+
+    fun signOut(context: Context) {
+        viewModelScope.launch {
+            currentUser.value?.let { repository.leaveActiveSyncRoom(it.uid) }
+            authRepository.signOut(context)
+        }
+    }
+
+    // FEED
+    fun publishPost(text: String, imageUrls: List<String>, youtubeUrl: String) {
+        val user = currentUser.value ?: return
+        viewModelScope.launch {
+            var track: MusicTrack? = null
+            if (youtubeUrl.isNotBlank()) {
+                _isResolvingLink.value = true
+                track = YouTubeLinkParser.resolveTrackFromUrl(
+                    rawUrl = youtubeUrl,
+                    addedByUid = user.uid,
+                    addedByName = user.displayName
+                ).getOrNull()
+                _isResolvingLink.value = false
+                if (track == null) {
+                    _snackbarMessage.value = "Link YouTube / YT Music không hợp lệ!"
+                    return@launch
+                }
+            }
+            repository.createPost(user, text, imageUrls, track)
+            _snackbarMessage.value = "Đã đăng lên Bảng tin!"
+        }
+    }
+
+    fun toggleLike(postId: String) {
+        val user = currentUser.value ?: return
+        repository.toggleLikePost(postId, user.uid)
+    }
+
+    fun commentOnPost(postId: String, text: String) {
+        val user = currentUser.value ?: return
+        repository.addComment(postId, user, text)
+    }
+
+    fun sharePostToChat(postId: String, conversation: ChatConversation, summaryText: String, track: MusicTrack?) {
+        val user = currentUser.value ?: return
+        repository.incrementShareCount(postId)
+        repository.sendMessage(
+            conversationId = conversation.id,
+            sender = user,
+            type = if (track != null) MessageType.MUSIC_SYNC else MessageType.TEXT,
+            text = summaryText,
+            attachedTrack = track
+        )
+        _snackbarMessage.value = "Đã chia sẻ bài viết tới ${conversation.partner.displayName}"
+    }
+
+    // CHAT & SYNCED MUSIC
+    fun addYoutubeTrackToChatSync(
+        conversation: ChatConversation,
+        rawUrl: String,
+        playNow: Boolean = true
+    ) {
+        val user = currentUser.value ?: return
+        viewModelScope.launch {
+            _isResolvingLink.value = true
+            val res = YouTubeLinkParser.resolveTrackFromUrl(
+                rawUrl = rawUrl,
+                addedByUid = user.uid,
+                addedByName = user.displayName
+            )
+            _isResolvingLink.value = false
+            res.onSuccess { track ->
+                repository.playTrackInSyncRoom(
+                    roomId = conversation.syncRoomId,
+                    roomLabel = "Nghe chung • ${conversation.partner.displayName}",
+                    track = track,
+                    actor = user,
+                    playImmediately = playNow
+                )
+                repository.sendMessage(
+                    conversationId = conversation.id,
+                    sender = user,
+                    type = MessageType.MUSIC_SYNC,
+                    text = if (playNow) "Đã phát đồng bộ bài hát mới" else "Đã thêm vào hàng chờ phát chung",
+                    attachedTrack = track
+                )
+            }.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Link nhạc không hợp lệ"
+            }
+        }
+    }
+
+    // CONNECT (Ô NGHE NHẠC)
+    fun createNewListeningBox(
+        rawYoutubeUrl: String,
+        vibeTag: String,
+        inviteNote: String,
+        onCreated: (ListeningBox) -> Unit
+    ) {
+        val user = currentUser.value ?: return
+        viewModelScope.launch {
+            _isResolvingLink.value = true
+            val res = YouTubeLinkParser.resolveTrackFromUrl(
+                rawUrl = rawYoutubeUrl,
+                addedByUid = user.uid,
+                addedByName = user.displayName
+            )
+            _isResolvingLink.value = false
+            res.onSuccess { track ->
+                val created = repository.createListeningBox(
+                    host = user,
+                    track = track,
+                    vibeTag = vibeTag,
+                    inviteNote = inviteNote
+                )
+                _snackbarMessage.value = "Đã tạo Ô nghe nhạc của bạn!"
+                onCreated(created)
+            }.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Vui lòng nhập đúng link YouTube hoặc YouTube Music"
+            }
+        }
+    }
+
+    fun updateTrackInsideBox(boxId: String, rawUrl: String) {
+        val user = currentUser.value ?: return
+        viewModelScope.launch {
+            _isResolvingLink.value = true
+            val res = YouTubeLinkParser.resolveTrackFromUrl(rawUrl, user.uid, user.displayName)
+            _isResolvingLink.value = false
+            res.onSuccess { track ->
+                repository.changeBoxTrack(boxId, track, user)
+                _snackbarMessage.value = "Đã đổi nhạc đồng bộ: ${track.title}"
+            }.onFailure {
+                _snackbarMessage.value = "Link YouTube / YT Music không hợp lệ"
+            }
+        }
+    }
+
+    fun playTrackQuickly(track: MusicTrack, label: String) {
+        val user = currentUser.value ?: return
+        repository.playTrackInSyncRoom(
+            roomId = "personal_${user.uid}",
+            roomLabel = label,
+            track = track,
+            actor = user,
+            playImmediately = true
+        )
+    }
+}
