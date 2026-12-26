@@ -1,6 +1,11 @@
 package com.google.samples.latte
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.google.samples.latte.ui.components.BackgroundAudioController
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -23,6 +28,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,7 +79,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -103,9 +112,21 @@ enum class MainTab(
 }
 
 class MainActivity : ComponentActivity() {
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Kết quả cấp quyền thông báo nền */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
         // Tự động nhận diện tần số quét tối đa của tấm nền (60/90/120/144Hz) và áp dụng ngay cho Window của app
         DisplayRefreshRateManager.attachAndApply(this)
 
@@ -142,8 +163,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        BackgroundAudioController.ensureBackgroundAudioAlive()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        BackgroundAudioController.ensureBackgroundAudioAlive()
+    }
+
     override fun onDestroy() {
         DisplayRefreshRateManager.detach(this)
+        if (isFinishing) {
+            MusicPlaybackService.stop(this)
+        }
         super.onDestroy()
     }
 }
@@ -195,13 +229,18 @@ fun LatteAppRoot(vm: MainViewModel) {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 val activeUser = currentUser
                 if (intent?.action == MusicPlaybackService.BROADCAST_CONTROL && cur != null && activeUser != null) {
-                    val nextPlay = intent.getBooleanExtra(MusicPlaybackService.EXTRA_IS_PLAYING, true)
-                    vm.repository.updateSyncPlayback(
-                        roomId = cur.roomId,
-                        isPlaying = nextPlay,
-                        positionSeconds = cur.expectedPositionNow(serverOffsetMs),
-                        actorUid = activeUser.uid
-                    )
+                    val shouldStopRoom = intent.getBooleanExtra(MusicPlaybackService.EXTRA_STOP_ROOM, false)
+                    if (shouldStopRoom) {
+                        vm.repository.leaveActiveSyncRoom(activeUser)
+                    } else {
+                        val nextPlay = intent.getBooleanExtra(MusicPlaybackService.EXTRA_IS_PLAYING, true)
+                        vm.repository.updateSyncPlayback(
+                            roomId = cur.roomId,
+                            isPlaying = nextPlay,
+                            positionSeconds = cur.expectedPositionNow(serverOffsetMs),
+                            actorUid = activeUser.uid
+                        )
+                    }
                 }
             }
         }
@@ -334,10 +373,13 @@ fun LatteAppRoot(vm: MainViewModel) {
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier.padding(start = 14.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Headphones,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary
+                                                Image(
+                                                    painter = painterResource(id = R.drawable.ic_latte_brand),
+                                                    contentDescription = "Latte",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text(

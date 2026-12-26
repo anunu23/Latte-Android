@@ -1,11 +1,13 @@
 package com.google.samples.latte.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -105,6 +107,7 @@ import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.theme.GoogleMotion
 import com.google.samples.latte.util.TimeFormatters
+import java.lang.ref.WeakReference
 import kotlin.math.abs
 
 @Composable
@@ -315,8 +318,75 @@ fun MusicSourceBadge(sourceType: MusicSourceType, modifier: Modifier = Modifier)
  *   Desktop Chrome User-Agent + giả lập thao tác chạm mở khóa AudioContext của Chromium.
  * - Tách hoàn toàn ảnh bìa (AsyncImage) khỏi WebView để ảnh cover bài hát luôn hiển thị sắc nét ngay lập tức!
  */
+/**
+ * WebView chuyên dụng cho phát nhạc nền:
+ * - Chặn sự kiện onWindowVisibilityChanged(GONE/INVISIBLE) khi người dùng bấm Home, chuyển app hoặc tắt màn hình,
+ *   luôn báo View.VISIBLE cho Chromium để luồng giải mã âm thanh HTML5 không bị hệ điều hành tạm dừng.
+ */
+private class BackgroundAudioWebView(context: Context) : WebView(context) {
+    var keepPlayingInBackground: Boolean = true
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        if (keepPlayingInBackground && visibility != View.VISIBLE) {
+            super.onWindowVisibilityChanged(View.VISIBLE)
+        } else {
+            super.onWindowVisibilityChanged(visibility)
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        if (keepPlayingInBackground && visibility != View.VISIBLE) {
+            super.onVisibilityChanged(changedView, View.VISIBLE)
+        } else {
+            super.onVisibilityChanged(changedView, visibility)
+        }
+    }
+}
+
+/**
+ * Bộ giữ kết nối phát nhạc nền khi Activity chuyển sang onPause / onStop (bấm Home / khoá màn hình).
+ */
+object BackgroundAudioController {
+    private var activeWebViewRef: WeakReference<WebView>? = null
+    @Volatile
+    var isShouldBePlaying: Boolean = false
+
+    fun register(webView: WebView) {
+        activeWebViewRef = WeakReference(webView)
+    }
+
+    fun unregister(webView: WebView) {
+        if (activeWebViewRef?.get() === webView) {
+            activeWebViewRef = null
+        }
+    }
+
+    fun ensureBackgroundAudioAlive() {
+        if (!isShouldBePlaying) return
+        val wv = activeWebViewRef?.get() ?: return
+        wv.post {
+            try {
+                wv.onResume()
+                wv.resumeTimers()
+                wv.evaluateJavascript("if (window.latteKeepAlive) window.latteKeepAlive();", null)
+            } catch (_: Exception) {
+            }
+        }
+        wv.postDelayed({
+            if (!isShouldBePlaying) return@postDelayed
+            try {
+                wv.onResume()
+                wv.resumeTimers()
+                wv.evaluateJavascript("if (window.latteKeepAlive) window.latteKeepAlive();", null)
+            } catch (_: Exception) {
+            }
+        }, 450L)
+    }
+}
+
 private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPlay: Boolean): String {
     val autoPlayFlag = if (autoPlay) 1 else 0
+    val desiredJs = if (autoPlay) "true" else "false"
     return """
         <!DOCTYPE html>
         <html>
@@ -327,6 +397,23 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
                 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
                 #player { width: 100%; height: 100%; border: 0; }
             </style>
+            <script>
+                // Giả lập Page Visibility luôn 'visible' trước khi nạp YouTube IFrame API để YouTube không tự tạm dừng khi ẩn app
+                (function() {
+                    try {
+                        Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                        Object.defineProperty(document, 'webkitHidden', { get: function() { return false; }, configurable: true });
+                        Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+                        Object.defineProperty(document, 'webkitVisibilityState', { get: function() { return 'visible'; }, configurable: true });
+                        var blockEvent = function(e) { e.stopImmediatePropagation(); };
+                        document.addEventListener('visibilitychange', blockEvent, true);
+                        document.addEventListener('webkitvisibilitychange', blockEvent, true);
+                        window.addEventListener('pagehide', blockEvent, true);
+                        window.addEventListener('freeze', blockEvent, true);
+                        window.addEventListener('blur', blockEvent, true);
+                    } catch (e) {}
+                })();
+            </script>
         </head>
         <body>
             <div id="player"></div>
@@ -334,6 +421,8 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
                 var player = null;
                 var isReady = false;
                 var progressTimer = null;
+                var desiredPlay = $desiredJs;
+                var bgResumeAttempts = 0;
 
                 var tag = document.createElement('script');
                 tag.src = "https://www.youtube.com/iframe_api";
@@ -362,13 +451,25 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
                                 isReady = true;
                                 event.target.unMute();
                                 event.target.setVolume(100);
-                                if ($autoPlayFlag === 1) {
+                                if (desiredPlay) {
                                     event.target.playVideo();
                                 }
                                 if (window.LatteBridge) window.LatteBridge.onReady();
                                 startTimer();
                             },
                             'onStateChange': function(event) {
+                                if (event.data === 1) {
+                                    bgResumeAttempts = 0;
+                                } else if (event.data === 2 && desiredPlay && bgResumeAttempts < 4) {
+                                    // Nếu WebView/YouTube tự ngắt khi chuyển nền dù người dùng chưa bấm tạm dừng -> tự phát tiếp
+                                    bgResumeAttempts++;
+                                    setTimeout(function() {
+                                        if (desiredPlay && player && player.playVideo) {
+                                            player.unMute();
+                                            player.playVideo();
+                                        }
+                                    }, 220);
+                                }
                                 if (window.LatteBridge) window.LatteBridge.onState(event.data);
                             },
                             'onError': function(event) {
@@ -390,10 +491,12 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
                 }
 
                 function latteLoadTrack(vid, sec, shouldPlay) {
+                    desiredPlay = !!shouldPlay;
+                    bgResumeAttempts = 0;
                     if (!isReady || !player) return;
                     player.unMute();
                     player.setVolume(100);
-                    if (shouldPlay) {
+                    if (desiredPlay) {
                         player.loadVideoById({'videoId': vid, 'startSeconds': sec});
                     } else {
                         player.cueVideoById({'videoId': vid, 'startSeconds': sec});
@@ -401,9 +504,11 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
                 }
 
                 function latteSetPlaying(shouldPlay) {
+                    desiredPlay = !!shouldPlay;
+                    bgResumeAttempts = 0;
                     if (!isReady || !player) return;
                     player.unMute();
-                    if (shouldPlay) player.playVideo();
+                    if (desiredPlay) player.playVideo();
                     else player.pauseVideo();
                 }
 
@@ -411,6 +516,16 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
                     if (!isReady || !player) return;
                     player.seekTo(sec, true);
                 }
+
+                window.latteKeepAlive = function() {
+                    if (isReady && player && desiredPlay) {
+                        var st = player.getPlayerState ? player.getPlayerState() : -1;
+                        if (st !== 1 && st !== 3) {
+                            player.unMute();
+                            player.playVideo();
+                        }
+                    }
+                };
             </script>
         </body>
         </html>
@@ -429,12 +544,6 @@ private fun simulateTapToUnlockAudio(webView: WebView) {
     up.recycle()
 }
 
-/**
- * Thanh Trình Phát Nhạc Đồng Bộ Gọn Nhẹ (Không nút sổ xuống, không hàng chờ):
- * - Thêm link mới sẽ lập tức thay thế và phát bài vừa thêm, xoá bài cũ.
- * - Luôn hiển thị: Ảnh cover, Tên bài hát, Thời gian (hiện tại / tổng), Thanh tiến trình kéo tua được,
- *   nút Play/Pause, nút Đồng bộ lại và nút Đóng.
- */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun GlobalSyncedMusicBar(
@@ -460,8 +569,13 @@ fun GlobalSyncedMusicBar(
     var scrubTargetSecond by remember { mutableFloatStateOf(0f) }
     var embedErrorText by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(syncState.isPlaying) {
+        BackgroundAudioController.isShouldBePlaying = syncState.isPlaying
+    }
+
     val webView = remember(context) {
-        WebView(context).apply {
+        BackgroundAudioWebView(context).apply {
+            keepPlayingInBackground = true
             setBackgroundColor(AndroidColor.BLACK)
             settings.apply {
                 javaScriptEnabled = true
@@ -501,6 +615,7 @@ fun GlobalSyncedMusicBar(
                             val targetSec = cur.expectedPositionNow(latestOffsetMs)
                             loadedVideoId = curTrack.videoId
                             localCurrentSecond = targetSec
+                            BackgroundAudioController.isShouldBePlaying = cur.isPlaying
                             evaluateJavascript(
                                 "latteLoadTrack('${curTrack.videoId}', $targetSec, ${cur.isPlaying});",
                                 null
@@ -560,7 +675,11 @@ fun GlobalSyncedMusicBar(
     }
 
     DisposableEffect(webView) {
+        BackgroundAudioController.register(webView)
         onDispose {
+            BackgroundAudioController.isShouldBePlaying = false
+            BackgroundAudioController.unregister(webView)
+            webView.keepPlayingInBackground = false
             webView.stopLoading()
             webView.loadUrl("about:blank")
             webView.destroy()
@@ -570,6 +689,8 @@ fun GlobalSyncedMusicBar(
     LaunchedEffect(track.videoId, syncState.isPlaying, syncState.lastUpdatedEpochMs, isPlayerReady) {
         if (!isPlayerReady) return@LaunchedEffect
         val targetPos = syncState.expectedPositionNow(serverClockOffsetMs)
+        BackgroundAudioController.isShouldBePlaying = syncState.isPlaying
+        webView.keepPlayingInBackground = syncState.isPlaying
         if (loadedVideoId != track.videoId) {
             loadedVideoId = track.videoId
             localCurrentSecond = 0f
@@ -700,6 +821,7 @@ fun GlobalSyncedMusicBar(
                 FilledTonalIconButton(
                     onClick = {
                         val nextPlay = !syncState.isPlaying
+                        BackgroundAudioController.isShouldBePlaying = nextPlay
                         simulateTapToUnlockAudio(webView)
                         webView.evaluateJavascript("latteSetPlaying($nextPlay);", null)
                         onTogglePlayPause(nextPlay, localCurrentSecond)
@@ -741,7 +863,6 @@ fun GlobalSyncedMusicBar(
                 }
             }
 
-            // Thanh tiến trình luôn hiển thị ngay trên trình phát (kéo tua đồng bộ cho cả phòng)
             Slider(
                 value = displaySec.coerceIn(0f, maxSec),
                 onValueChange = { value ->
