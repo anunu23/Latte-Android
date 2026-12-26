@@ -1,7 +1,16 @@
 package com.google.samples.latte.ui.screens
 
 import android.net.Uri
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
+import com.google.samples.latte.ui.theme.LocalMotionProfile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,7 +47,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.google.samples.latte.ui.theme.GoogleWindowTransitions
-import com.google.samples.latte.ui.theme.expressiveItemEntrance
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -137,53 +145,137 @@ fun ChatScreen(
     onAddSyncedYoutubeTrack: (conv: ChatConversation, rawUrl: String, playNow: Boolean) -> Unit,
     onAddSyncedAudioFileUri: (conv: ChatConversation, uri: Uri) -> Unit,
     onAddSyncedDirectAudioUrl: (conv: ChatConversation, rawUrl: String) -> Unit,
-    onJoinConversationSync: (ChatConversation, MusicTrack?) -> Unit
+    onJoinConversationSync: (ChatConversation, MusicTrack?) -> Unit,
+    bottomBarInset: Dp = 0.dp
 ) {
-    val selectedConv = conversations.find { it.id == activeConversationId }
+    val selectedConv = remember(conversations, activeConversationId) {
+        conversations.find { it.id == activeConversationId }
+    }
+    val motion = LocalMotionProfile.current
+    val roomProgress = remember { Animatable(if (selectedConv != null) 1f else 0f, visibilityThreshold = 0.002f) }
+    var retainedConv by remember { mutableStateOf(selectedConv) }
+    var isPredictiveBacking by remember { mutableStateOf(false) }
 
-    AnimatedContent(
-        targetState = selectedConv,
-        transitionSpec = {
-            GoogleWindowTransitions.sharedAxisZ(drillingIn = targetState != null)
-        },
-        label = "chat_navigation"
-    ) { targetConv ->
-        if (targetConv == null) {
+    LaunchedEffect(selectedConv?.id) {
+        if (selectedConv != null) {
+            retainedConv = selectedConv
+            isPredictiveBacking = false
+            roomProgress.animateTo(1f, motion.drillInSpec())
+        } else if (retainedConv != null) {
+            isPredictiveBacking = false
+            roomProgress.animateTo(0f, motion.drillOutSpec())
+            retainedConv = null
+        }
+    }
+
+    // Cử chỉ vuốt quay lại tiên đoán (Android 13–15) chạy theo ngón tay ở 120Hz không giật
+    PredictiveBackHandler(enabled = selectedConv != null) { progress: Flow<BackEventCompat> ->
+        try {
+            progress.collect { backEvent ->
+                isPredictiveBacking = true
+                roomProgress.snapTo((1f - backEvent.progress * 0.65f).coerceIn(0.35f, 1f))
+            }
+            isPredictiveBacking = false
+            onSelectConversation(null)
+        } catch (_: CancellationException) {
+            isPredictiveBacking = false
+            roomProgress.animateTo(1f, motion.drillInSpec())
+        }
+    }
+
+    val latestDisplayConv = selectedConv ?: retainedConv
+    val isRoomVisible = latestDisplayConv != null
+    val isListInteractive = selectedConv == null
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Giữ nguyên ConversationListView bên dưới để khi quay lại không phải khởi tạo/đo lại danh sách
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(0f)
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        // Đọc roomProgress.value ở pha placement để không re-measure ConversationListView mỗi frame 120Hz
+                        if (selectedConv == null || roomProgress.value < 0.995f) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+                }
+                .graphicsLayer {
+                    val p = roomProgress.value
+                    translationX = -size.width * motion.drillParallaxFraction * p
+                    alpha = (1f - 0.18f * p).coerceIn(0f, 1f)
+                }
+        ) {
             ConversationListView(
                 conversations = conversations,
                 syncRooms = syncRooms,
-                onOpenConversation = { onSelectConversation(it) }
-            )
-        } else {
-            ChatRoomView(
-                currentUser = currentUser,
-                conversation = targetConv,
-                messages = messagesByConv[targetConv.id].orEmpty(),
-                roomSyncState = syncRooms[targetConv.syncRoomId],
-                isPlayerAlreadyShowingRoom = activeSyncRoomId == targetConv.syncRoomId,
-                openMusicSheetExternalTrigger = openMusicSheetExternalTrigger,
-                onConsumedMusicSheetTrigger = onConsumedMusicSheetTrigger,
-                isResolvingLink = isResolvingLink,
-                onBack = { onSelectConversation(null) },
-                onSendMessage = { type, text, mediaUrl, sEmoji, sLabel, track ->
-                    onSendMessage(targetConv.id, type, text, mediaUrl, sEmoji, sLabel, track)
-                },
-                onToggleReaction = { msgId, emoji ->
-                    onToggleReaction(targetConv.id, msgId, emoji)
-                },
-                onAddYoutubeMusic = { url, playNow ->
-                    onAddSyncedYoutubeTrack(targetConv, url, playNow)
-                },
-                onAddAudioFileUri = { uri ->
-                    onAddSyncedAudioFileUri(targetConv, uri)
-                },
-                onAddDirectAudioUrl = { url ->
-                    onAddSyncedDirectAudioUrl(targetConv, url)
-                },
-                onConnectSyncBar = { clickedTrack ->
-                    onJoinConversationSync(targetConv, clickedTrack)
+                bottomBarInset = bottomBarInset,
+                onOpenConversation = {
+                    if (isListInteractive) onSelectConversation(it)
                 }
             )
+        }
+
+        if (isRoomVisible && latestDisplayConv != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+                    .graphicsLayer {
+                        val p = roomProgress.value
+                        val inv = 1f - p
+                        val slideDistance = if (selectedConv == null && !isPredictiveBacking) {
+                            size.width
+                        } else {
+                            size.width * motion.drillSlideFraction
+                        }
+                        translationX = if (isPredictiveBacking) {
+                            size.width * (1f - p) * 0.42f
+                        } else {
+                            slideDistance * inv
+                        }
+                        val dragScale = if (isPredictiveBacking) 0.945f + 0.055f * p else 1f
+                        scaleX = dragScale
+                        scaleY = dragScale
+                        alpha = if (selectedConv != null && !isPredictiveBacking) {
+                            (0.35f + 0.65f * p).coerceIn(0f, 1f)
+                        } else {
+                            (p * 1.15f).coerceIn(0f, 1f)
+                        }
+                    }
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                ChatRoomView(
+                    currentUser = currentUser,
+                    conversation = latestDisplayConv,
+                    messages = messagesByConv[latestDisplayConv.id].orEmpty(),
+                    roomSyncState = syncRooms[latestDisplayConv.syncRoomId],
+                    isPlayerAlreadyShowingRoom = activeSyncRoomId == latestDisplayConv.syncRoomId,
+                    openMusicSheetExternalTrigger = openMusicSheetExternalTrigger,
+                    onConsumedMusicSheetTrigger = onConsumedMusicSheetTrigger,
+                    isResolvingLink = isResolvingLink,
+                    onSendMessage = { type, text, mediaUrl, sEmoji, sLabel, track ->
+                        onSendMessage(latestDisplayConv.id, type, text, mediaUrl, sEmoji, sLabel, track)
+                    },
+                    onToggleReaction = { msgId, emoji ->
+                        onToggleReaction(latestDisplayConv.id, msgId, emoji)
+                    },
+                    onAddYoutubeMusic = { url, playNow ->
+                        onAddSyncedYoutubeTrack(latestDisplayConv, url, playNow)
+                    },
+                    onAddAudioFileUri = { uri ->
+                        onAddSyncedAudioFileUri(latestDisplayConv, uri)
+                    },
+                    onAddDirectAudioUrl = { url ->
+                        onAddSyncedDirectAudioUrl(latestDisplayConv, url)
+                    },
+                    onConnectSyncBar = { clickedTrack ->
+                        onJoinConversationSync(latestDisplayConv, clickedTrack)
+                    }
+                )
+            }
         }
     }
 }
@@ -192,6 +284,7 @@ fun ChatScreen(
 private fun ConversationListView(
     conversations: List<ChatConversation>,
     syncRooms: Map<String, SyncPlaybackState>,
+    bottomBarInset: Dp = 0.dp,
     onOpenConversation: (ChatConversation) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
@@ -225,14 +318,16 @@ private fun ConversationListView(
                 .fillMaxSize()
                 .stretchOverscroll(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 90.dp)
+            contentPadding = PaddingValues(bottom = bottomBarInset + 20.dp)
         ) {
-            itemsIndexed(filtered, key = { _, it -> it.id }) { idx, conv ->
+            itemsIndexed(
+                items = filtered,
+                key = { _, it -> it.id },
+                contentType = { _, _ -> "conversation" }
+            ) { _, conv ->
                 val activeRoom = syncRooms[conv.syncRoomId]
                 Card(
-                    modifier = Modifier
-                        .animateItem()
-                        .expressiveItemEntrance(idx),
+                    modifier = Modifier.animateItem(),
                     onClick = { onOpenConversation(conv) },
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
@@ -326,7 +421,6 @@ private fun ChatRoomView(
     openMusicSheetExternalTrigger: Boolean,
     onConsumedMusicSheetTrigger: () -> Unit,
     isResolvingLink: Boolean,
-    onBack: () -> Unit,
     onSendMessage: (
         type: MessageType,
         text: String,
@@ -341,8 +435,6 @@ private fun ChatRoomView(
     onAddDirectAudioUrl: (url: String) -> Unit,
     onConnectSyncBar: (MusicTrack?) -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
     var inputText by remember { mutableStateOf("") }
     var showStickerSheet by remember { mutableStateOf(false) }
     var showGifSheet by remember { mutableStateOf(false) }
@@ -361,8 +453,21 @@ private fun ChatRoomView(
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
 
-    LaunchedEffect(messages.size, imeBottomPx > 0) {
+    var didInitialScroll by remember(conversation.id) { mutableStateOf(false) }
+
+    LaunchedEffect(conversation.id, messages.size) {
         if (messages.isNotEmpty()) {
+            if (!didInitialScroll) {
+                didInitialScroll = true
+                listState.scrollToItem(messages.lastIndex)
+            } else {
+                listState.animateScrollToItem(messages.lastIndex)
+            }
+        }
+    }
+
+    LaunchedEffect(imeBottomPx > 0) {
+        if (imeBottomPx > 0 && messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
     }
@@ -428,7 +533,7 @@ private fun ChatRoomView(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(messages, key = { it.id }) { msg ->
+            items(messages, key = { it.id }, contentType = { it.type }) { msg ->
                 val isMe = msg.sender.uid == currentUser.uid
                 Box(modifier = Modifier.animateItem()) {
                     ChatMessageBubble(
@@ -680,6 +785,7 @@ private fun ChatRoomView(
     }
 
     if (showMusicSyncSheet) {
+        val motion = LocalMotionProfile.current
         var sourceMode by remember { mutableStateOf(MusicSyncSourceChoice.CHOOSER) }
         var ytUrl by remember { mutableStateOf("") }
         var directAudioUrl by remember { mutableStateOf("") }
@@ -737,8 +843,9 @@ private fun ChatRoomView(
                 AnimatedContent(
                     targetState = sourceMode,
                     transitionSpec = {
-                        GoogleWindowTransitions.sharedAxisZ(
-                            drillingIn = targetState != MusicSyncSourceChoice.CHOOSER
+                        GoogleWindowTransitions.modalStepTransition(
+                            drillingIn = targetState != MusicSyncSourceChoice.CHOOSER,
+                            motion = motion
                         )
                     },
                     label = "music_source_mode"

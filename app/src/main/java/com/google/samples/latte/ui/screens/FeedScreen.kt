@@ -5,9 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +28,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import com.google.samples.latte.ui.theme.expressiveItemEntrance
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
+import com.google.samples.latte.ui.theme.LocalMotionProfile
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,7 +71,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -100,7 +99,8 @@ fun FeedScreen(
     onAddComment: (postId: String, commentText: String) -> Unit,
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
-    onPlayAttachedTrack: (MusicTrack) -> Unit
+    onPlayAttachedTrack: (MusicTrack) -> Unit,
+    bottomBarInset: Dp = 0.dp
 ) {
     val context = LocalContext.current
     var showComposerSheet by remember { mutableStateOf(false) }
@@ -112,11 +112,11 @@ fun FeedScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .stretchOverscroll(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 100.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 92.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Ô tạo bài viết nhanh kiểu Google+ / Material You
-            item(key = "quick_composer") {
+            item(key = "quick_composer", contentType = "composer") {
                 Card(
                     onClick = { showComposerSheet = true },
                     shape = RoundedCornerShape(24.dp),
@@ -170,19 +170,19 @@ fun FeedScreen(
                 }
             }
 
-            itemsIndexed(items = posts, key = { _, it -> it.id }) { idx, post ->
-                Box(
-                    modifier = Modifier
-                        .animateItem()
-                        .expressiveItemEntrance(idx)
-                ) {
+            itemsIndexed(
+                items = posts,
+                key = { _, it -> it.id },
+                contentType = { _, _ -> "post" }
+            ) { _, post ->
+                Box(modifier = Modifier.animateItem()) {
                     FeedPostCard(
-                    post = post,
-                    isLiked = currentUser.uid in post.likedByUids,
-                    onLikeClick = { onToggleLike(post.id) },
-                    onCommentClick = { activeCommentPostId = post.id },
-                    onShareClick = { activeSharePost = post },
-                    onPlayTrack = onPlayAttachedTrack
+                        post = post,
+                        isLiked = currentUser.uid in post.likedByUids,
+                        onLikeClick = { onToggleLike(post.id) },
+                        onCommentClick = { activeCommentPostId = post.id },
+                        onShareClick = { activeSharePost = post },
+                        onPlayTrack = onPlayAttachedTrack
                     )
                 }
             }
@@ -194,7 +194,7 @@ fun FeedScreen(
             text = { Text("Đăng bài") },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(18.dp)
+                .padding(end = 18.dp, bottom = bottomBarInset + 18.dp)
         )
     }
 
@@ -305,12 +305,10 @@ private fun FeedPostCard(
     onShareClick: () -> Unit,
     onPlayTrack: (MusicTrack) -> Unit
 ) {
+    val motion = LocalMotionProfile.current
     val heartScale by animateFloatAsState(
-        targetValue = if (isLiked) 1.22f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioHighBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (isLiked) 1.18f else 1.0f,
+        animationSpec = motion.iconScaleSpring(),
         label = "heart_bounce"
     )
     val heartColor by animateColorAsState(
@@ -453,7 +451,7 @@ private fun FeedPostCard(
                         imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = "Yêu thích",
                         tint = heartColor,
-                        modifier = Modifier.scale(heartScale)
+                        modifier = Modifier.graphicsLayer { scaleX = heartScale; scaleY = heartScale }
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(

@@ -15,6 +15,10 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import com.google.samples.latte.util.DisplayRefreshRateManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -153,8 +157,13 @@ fun LatteTheme(
         colorScheme = colorScheme,
         typography = GoogleTypography
     ) {
+        val refreshState by DisplayRefreshRateManager.state.collectAsState()
+        val motionProfile = remember(refreshState.activeHzRounded) {
+            MotionProfile.forRefreshRate(refreshState.activeHzRounded)
+        }
         CompositionLocalProvider(
-            LocalOverscrollConfiguration provides OverscrollConfiguration()
+            LocalOverscrollConfiguration provides OverscrollConfiguration(),
+            LocalMotionProfile provides motionProfile
         ) {
             content()
         }

@@ -1,6 +1,5 @@
 package com.google.samples.latte.ui.screens
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +23,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import com.google.samples.latte.ui.theme.expressiveItemEntrance
+import androidx.compose.ui.unit.Dp
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -89,7 +88,8 @@ fun ConnectScreen(
     onSendBoxEmoji: (boxId: String, emoji: String) -> Unit,
     onSendBoxMessage: (boxId: String, text: String) -> Unit,
     onChangeBoxTrack: (boxId: String, newUrl: String) -> Unit,
-    onStartDirectChatWithStranger: (UserProfile) -> Unit
+    onStartDirectChatWithStranger: (UserProfile) -> Unit,
+    bottomBarInset: Dp = 0.dp
 ) {
     var selectedCategory by remember { mutableStateOf("Tất cả") }
     var showCreateBoxSheet by remember { mutableStateOf(false) }
@@ -152,23 +152,23 @@ fun ConnectScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .stretchOverscroll(),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 105.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = bottomBarInset + 92.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                itemsIndexed(filteredBoxes, key = { _, it -> it.id }) { idx, box ->
-                    Box(
-                        modifier = Modifier
-                            .animateItem()
-                            .expressiveItemEntrance(idx)
-                    ) {
+                itemsIndexed(
+                    items = filteredBoxes,
+                    key = { _, it -> it.id },
+                    contentType = { _, _ -> "listening_box" }
+                ) { _, box ->
+                    Box(modifier = Modifier.animateItem()) {
                         ListeningBoxGridCard(
-                        box = box,
-                        currentUserUid = currentUser.uid,
-                        onClick = {
-                            onEnterBox(box)
-                            openedBoxId = box.id
-                        }
+                            box = box,
+                            currentUserUid = currentUser.uid,
+                            onClick = {
+                                onEnterBox(box)
+                                openedBoxId = box.id
+                            }
                         )
                     }
                 }
@@ -181,7 +181,7 @@ fun ConnectScreen(
             text = { Text("Tạo ô nghe nhạc") },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(18.dp)
+                .padding(end = 18.dp, bottom = bottomBarInset + 18.dp)
         )
     }
 
@@ -250,9 +250,7 @@ private fun ListeningBoxGridCard(
                 MaterialTheme.colorScheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize()
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier

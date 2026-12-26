@@ -19,15 +19,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
+import com.google.samples.latte.ui.theme.LocalMotionProfile
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -203,6 +203,7 @@ fun LatteAppRoot(vm: MainViewModel) {
     val refreshRateInfo by vm.refreshRateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val motion = LocalMotionProfile.current
 
     LaunchedEffect(snackbarMsg) {
         snackbarMsg?.let {
@@ -279,7 +280,7 @@ fun LatteAppRoot(vm: MainViewModel) {
         targetState = currentUser,
         contentKey = { it != null },
         transitionSpec = {
-            GoogleWindowTransitions.authToHomeTransition(enteringHome = targetState != null)
+            GoogleWindowTransitions.authToHomeTransition(enteringHome = targetState != null, motion = motion)
         },
         label = "auth_to_home_window"
     ) { loggedInUser ->
@@ -325,9 +326,53 @@ fun LatteAppRoot(vm: MainViewModel) {
                 }
             }
 
+            val navBarSystemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val overlayBottomBarInset = navBarSystemBottom + 80.dp
+
+            // Chỉ tạo animation 1 lần trên GPU cho thanh điều hướng dưới (không đổi chiều cao Scaffold!)
+            val bottomBarHideProgress = remember { Animatable(if (inDetailChatRoom) 1f else 0f, visibilityThreshold = 0.003f) }
+            LaunchedEffect(inDetailChatRoom) {
+                bottomBarHideProgress.animateTo(
+                    targetValue = if (inDetailChatRoom) 1f else 0f,
+                    animationSpec = motion.bottomBarSpec()
+                )
+            }
+
+            // Giữ lại các tab đã mở trong bộ nhớ để chuyển tab tức thì ở 120Hz không tạo lại danh sách
+            var previousTab by remember { mutableStateOf<MainTab?>(null) }
+            var lastSettledTab by remember { mutableStateOf(currentTab) }
+            var tabDirection by remember { mutableIntStateOf(1) }
+            val tabProgress = remember { Animatable(1f, visibilityThreshold = 0.002f) }
+            var visitedFeed by rememberSaveable { mutableStateOf(currentTab == MainTab.FEED) }
+            var visitedChat by rememberSaveable { mutableStateOf(currentTab == MainTab.CHAT) }
+            var visitedConnect by rememberSaveable { mutableStateOf(currentTab == MainTab.CONNECT) }
+
+            LaunchedEffect(currentTab) {
+                when (currentTab) {
+                    MainTab.FEED -> visitedFeed = true
+                    MainTab.CHAT -> visitedChat = true
+                    MainTab.CONNECT -> visitedConnect = true
+                }
+                if (currentTab != lastSettledTab) {
+                    previousTab = lastSettledTab
+                    tabDirection = if (currentTab.ordinal >= lastSettledTab.ordinal) 1 else -1
+                    lastSettledTab = currentTab
+                    tabProgress.snapTo(0f)
+                    tabProgress.animateTo(1f, motion.tabTransitionSpec())
+                    previousTab = null
+                }
+            }
+
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = { SnackbarHost(snackbarHostState) },
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.padding(
+                            bottom = if (inDetailChatRoom) navBarSystemBottom else overlayBottomBarInset
+                        )
+                    )
+                },
                 topBar = {
                     Surface(
                         color = if (inDetailChatRoom)
@@ -340,7 +385,10 @@ fun LatteAppRoot(vm: MainViewModel) {
                             AnimatedContent(
                                 targetState = if (inDetailChatRoom) activeChatConv else null,
                                 transitionSpec = {
-                                    GoogleWindowTransitions.sharedAxisZ(drillingIn = targetState != null)
+                                    GoogleWindowTransitions.topBarTransition(
+                                        drillingIn = targetState != null,
+                                        motion = motion
+                                    )
                                 },
                                 label = "topbar_window_transition"
                             ) { detailConv ->
@@ -349,7 +397,8 @@ fun LatteAppRoot(vm: MainViewModel) {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .statusBarsPadding()
-                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                            .height(64.dp)
+                                            .padding(horizontal = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         IconButton(onClick = { activeChatConvId = null }) {
@@ -410,8 +459,9 @@ fun LatteAppRoot(vm: MainViewModel) {
                                             AnimatedContent(
                                                 targetState = currentTab,
                                                 transitionSpec = {
-                                                    GoogleWindowTransitions.sharedAxisX(
-                                                        forward = targetState.ordinal >= initialState.ordinal
+                                                    GoogleWindowTransitions.titleTransition(
+                                                        forward = targetState.ordinal >= initialState.ordinal,
+                                                        motion = motion
                                                     )
                                                 },
                                                 label = "tab_title_anim"
@@ -457,8 +507,8 @@ fun LatteAppRoot(vm: MainViewModel) {
 
                             AnimatedVisibility(
                                 visible = activeSyncState != null,
-                                enter = GoogleWindowTransitions.topPlayerEnter(),
-                                exit = GoogleWindowTransitions.topPlayerExit()
+                                enter = GoogleWindowTransitions.topPlayerEnter(motion),
+                                exit = GoogleWindowTransitions.topPlayerExit(motion)
                             ) {
                                 activeSyncState?.let { syncState ->
                                     GlobalSyncedMusicBar(
@@ -491,63 +541,6 @@ fun LatteAppRoot(vm: MainViewModel) {
                             }
                         }
                     }
-                },
-                bottomBar = {
-                    AnimatedVisibility(
-                        visible = !inDetailChatRoom,
-                        enter = slideInVertically(
-                            initialOffsetY = { it },
-                            animationSpec = spring(
-                                dampingRatio = 0.82f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        ) + expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
-                        exit = slideOutVertically(targetOffsetY = { it }) + shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
-                    ) {
-                        NavigationBar {
-                            MainTab.entries.forEach { tab ->
-                                val selected = currentTab == tab
-                                val iconScale by animateFloatAsState(
-                                    targetValue = if (selected) 1.14f else 1.0f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    ),
-                                    label = "nav_icon_bounce"
-                                )
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        currentTab = tab
-                                        if (tab != MainTab.CHAT) activeChatConvId = null
-                                    },
-                                    icon = {
-                                        Box(
-                                            modifier = Modifier.graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            }
-                                        ) {
-                                            if (tab == MainTab.CHAT && totalUnreadChats > 0) {
-                                                BadgedBox(badge = { Badge { Text(totalUnreadChats.toString()) } }) {
-                                                    Icon(
-                                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                        contentDescription = tab.title
-                                                    )
-                                                }
-                                            } else {
-                                                Icon(
-                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                    contentDescription = tab.title
-                                                )
-                                            }
-                                        }
-                                    },
-                                    label = { Text(tab.title) }
-                                )
-                            }
-                        }
-                    }
                 }
             ) { innerPadding ->
                 Box(
@@ -556,16 +549,54 @@ fun LatteAppRoot(vm: MainViewModel) {
                         .padding(innerPadding)
                         .consumeWindowInsets(innerPadding)
                 ) {
-                    AnimatedContent(
-                        targetState = currentTab,
-                        transitionSpec = {
-                            val forward = targetState.ordinal >= initialState.ordinal
-                            GoogleWindowTransitions.sharedAxisX(forward = forward)
-                        },
-                        label = "main_tab_shared_axis_x"
-                    ) { targetTab ->
-                        when (targetTab) {
-                            MainTab.FEED -> FeedScreen(
+                    // Render các tab đã mở chỉ qua GPU graphicsLayer (chặn flash khung đầu trước LaunchedEffect)
+                    val isPendingTabSwitch = currentTab != lastSettledTab
+                    val activePreviousTab = if (isPendingTabSwitch) lastSettledTab else previousTab
+                    val activeDirection = if (isPendingTabSwitch) {
+                        if (currentTab.ordinal >= lastSettledTab.ordinal) 1 else -1
+                    } else {
+                        tabDirection
+                    }
+
+                    val tabLayerModifier: (MainTab) -> Modifier = { tab ->
+                        val isCurrent = tab == currentTab
+                        val isPrevious = tab == activePreviousTab && tab != currentTab
+                        val shouldPlace = isCurrent || isPrevious
+                        Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isCurrent) 1f else 0f)
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    if (shouldPlace) placeable.placeRelative(0, 0)
+                                }
+                            }
+                            .graphicsLayer {
+                                val p = if (isPendingTabSwitch) 0f else tabProgress.value
+                                val shiftPx = size.width * motion.tabSlideFraction
+                                if (isCurrent) {
+                                    val inv = 1f - p
+                                    translationX = activeDirection * shiftPx * inv
+                                    alpha = (0.32f + 0.68f * p).coerceIn(0f, 1f)
+                                    val s = 1f - motion.tabScaleDelta * inv
+                                    scaleX = s
+                                    scaleY = s
+                                } else if (isPrevious) {
+                                    translationX = -activeDirection * shiftPx * 0.6f * p
+                                    alpha = (1f - p * 1.25f).coerceIn(0f, 1f)
+                                    val s = 1f - motion.tabScaleDelta * p
+                                    scaleX = s
+                                    scaleY = s
+                                } else {
+                                    translationX = 0f
+                                    alpha = 0f
+                                }
+                            }
+                    }
+
+                    if (visitedFeed || currentTab == MainTab.FEED) {
+                        Box(modifier = tabLayerModifier(MainTab.FEED)) {
+                            FeedScreen(
                                 currentUser = loggedInUser,
                                 posts = posts,
                                 conversations = conversations,
@@ -581,10 +612,15 @@ fun LatteAppRoot(vm: MainViewModel) {
                                 },
                                 onPlayAttachedTrack = { track ->
                                     vm.playTrackQuickly(track, "Bảng tin • ${track.artist}")
-                                }
+                                },
+                                bottomBarInset = overlayBottomBarInset
                             )
+                        }
+                    }
 
-                            MainTab.CHAT -> ChatScreen(
+                    if (visitedChat || currentTab == MainTab.CHAT) {
+                        Box(modifier = tabLayerModifier(MainTab.CHAT)) {
+                            ChatScreen(
                                 currentUser = loggedInUser,
                                 conversations = conversations,
                                 messagesByConv = messagesByConv,
@@ -642,10 +678,15 @@ fun LatteAppRoot(vm: MainViewModel) {
                                             roomType = "CHAT_SHARED"
                                         )
                                     }
-                                }
+                                },
+                                bottomBarInset = overlayBottomBarInset
                             )
+                        }
+                    }
 
-                            MainTab.CONNECT -> ConnectScreen(
+                    if (visitedConnect || currentTab == MainTab.CONNECT) {
+                        Box(modifier = tabLayerModifier(MainTab.CONNECT)) {
+                            ConnectScreen(
                                 currentUser = loggedInUser,
                                 listeningBoxes = listeningBoxes,
                                 isResolvingLink = isResolvingLink,
@@ -671,8 +712,71 @@ fun LatteAppRoot(vm: MainViewModel) {
                                     val conv = vm.repository.startOrOpenDirectChat(partner)
                                     currentTab = MainTab.CHAT
                                     activeChatConvId = conv.id
-                                }
+                                },
+                                bottomBarInset = overlayBottomBarInset
                             )
+                        }
+                    }
+
+                    // Overlay NavigationBar trượt bằng GPU (zero re-measure màn hình khi mở/đóng phòng chat)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .zIndex(2f)
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    if (bottomBarHideProgress.value < 0.995f) {
+                                        placeable.placeRelative(0, 0)
+                                    }
+                                }
+                            }
+                            .graphicsLayer {
+                                val p = bottomBarHideProgress.value
+                                translationY = size.height * p
+                                alpha = (1f - p * 0.85f).coerceIn(0f, 1f)
+                            }
+                    ) {
+                        NavigationBar {
+                            MainTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                val iconScale by animateFloatAsState(
+                                    targetValue = if (selected) 1.07f else 1.0f,
+                                    animationSpec = motion.iconScaleSpring(),
+                                    label = "nav_icon_bounce"
+                                )
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        currentTab = tab
+                                        if (tab != MainTab.CHAT) activeChatConvId = null
+                                    },
+                                    icon = {
+                                        Box(
+                                            modifier = Modifier.graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                        ) {
+                                            if (tab == MainTab.CHAT && totalUnreadChats > 0) {
+                                                BadgedBox(badge = { Badge { Text(totalUnreadChats.toString()) } }) {
+                                                    Icon(
+                                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                        contentDescription = tab.title
+                                                    )
+                                                }
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = tab.title
+                                                )
+                                            }
+                                        }
+                                    },
+                                    label = { Text(tab.title) }
+                                )
+                            }
                         }
                     }
                 }

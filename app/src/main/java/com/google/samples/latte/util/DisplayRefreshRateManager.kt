@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
-import android.view.Surface
 import android.view.WindowManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,12 +27,9 @@ data class RefreshRateInfo(
 
 /**
  * Bộ quản lý nhận diện & áp dụng tần số quét màn hình tự động (60Hz / 90Hz / 120Hz / 144Hz / 165Hz):
- * - Quét toàn bộ Display.Mode phần cứng của tấm nền màn hình.
- * - Chọn chế độ có tần số quét cao nhất ở cùng độ phân giải gốc (native resolution) để giữ độ sắc nét tối đa.
- * - Gán trực tiếp preferredDisplayModeId + preferredRefreshRate lên Window.Attributes của Activity.
- * - På Android 11+ (API 30+), đồng bộ thêm FrameRate hint lên Surface gốc (CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
- *   giúp hệ điều hành LTPO (Pixel Pro, Samsung Galaxy, Xiaomi, OPPO, OnePlus...) mở khóa mức Hz tối đa cho Compose.
- * - Lắng nghe DisplayListener thời gian thực khi hệ thống đổi chế độ tiết kiệm pin hoặc chuyển màn hình.
+ * - Chọn Display.Mode có tần số quét cao nhất giữ nguyên độ phân giải gốc.
+ * - Gán preferredDisplayModeId + preferredRefreshRate lên Window.Attributes.
+ * - Chỉ phát StateFlow mới khi thông số thực sự thay đổi để tránh recomposition thừa ở LatteTheme.
  */
 object DisplayRefreshRateManager {
 
@@ -93,16 +89,17 @@ object DisplayRefreshRateManager {
         val currentMode = display.mode
 
         if (supportedModes.isEmpty()) {
-            _state.value = RefreshRateInfo(
-                activeHz = display.refreshRate,
-                maxSupportedHz = display.refreshRate,
-                supportedHzList = listOf(display.refreshRate.roundToInt()),
-                autoHighRateEnabled = enableAutoHighHz
+            emitIfChanged(
+                RefreshRateInfo(
+                    activeHz = display.refreshRate,
+                    maxSupportedHz = display.refreshRate,
+                    supportedHzList = listOf(display.refreshRate.roundToInt().coerceAtLeast(60)),
+                    autoHighRateEnabled = enableAutoHighHz
+                )
             )
             return
         }
 
-        // Lọc các mode giữ nguyên độ phân giải gốc (physicalWidth x physicalHeight) để không làm giảm độ nét
         val sameResModes = supportedModes.filter {
             it.physicalWidth == currentMode.physicalWidth &&
                 it.physicalHeight == currentMode.physicalHeight
@@ -127,31 +124,15 @@ object DisplayRefreshRateManager {
             window.attributes = params
         }
 
-        // Trên Android 11+ (API 30+), yêu cầu SurfaceFlinger đẩy nhịp khung hình lên mức Hz cao nhất một cách mượt mà
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val rootSurface = window.decorView.rootSurfaceControl
-                // Đồng bộ qua Window frame rate hint nếu Surface sẵn sàng
-                if (rootSurface != null) {
-                    // WindowManager.LayoutParams đã truyền tín hiệu chính cho SurfaceFlinger;
-                    // giữ tương thích an toàn trên mọi ROM OEM (MIUI/HyperOS, OneUI, ColorOS, Pixel UI)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // Android 12+ hỗ trợ chuyển mượt không nháy màn hình (Seamless)
-                    val _seamless = Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
-                }
-            } catch (_: Throwable) {
-                // Bỏ qua an toàn nếu ROM tùy biến chặn quyền truy cập SurfaceControl cấp thấp
-            }
-        }
-
-        _state.value = RefreshRateInfo(
-            activeHz = if (enableAutoHighHz) bestHighHzMode.refreshRate else display.refreshRate,
-            maxSupportedHz = maxHz,
-            supportedHzList = distinctHz,
-            activeModeId = display.mode.modeId,
-            preferredModeId = targetModeId,
-            autoHighRateEnabled = enableAutoHighHz
+        emitIfChanged(
+            RefreshRateInfo(
+                activeHz = if (enableAutoHighHz) bestHighHzMode.refreshRate else display.refreshRate,
+                maxSupportedHz = maxHz,
+                supportedHzList = distinctHz,
+                activeModeId = display.mode.modeId,
+                preferredModeId = targetModeId,
+                autoHighRateEnabled = enableAutoHighHz
+            )
         )
     }
 
@@ -163,14 +144,30 @@ object DisplayRefreshRateManager {
             .map { it.refreshRate.roundToInt() }
             .distinct()
             .sorted()
-            .ifEmpty { listOf(display.refreshRate.roundToInt()) }
+            .ifEmpty { listOf(display.refreshRate.roundToInt().coerceAtLeast(60)) }
 
-        _state.value = _state.value.copy(
-            activeHz = display.refreshRate,
-            maxSupportedHz = maxHz,
-            supportedHzList = distinctHz,
-            activeModeId = display.mode.modeId,
-            autoHighRateEnabled = autoHighEnabled
+        emitIfChanged(
+            _state.value.copy(
+                activeHz = display.refreshRate,
+                maxSupportedHz = maxHz,
+                supportedHzList = distinctHz,
+                activeModeId = display.mode.modeId,
+                autoHighRateEnabled = autoHighEnabled
+            )
         )
+    }
+
+    private fun emitIfChanged(next: RefreshRateInfo) {
+        val prev = _state.value
+        if (
+            prev.activeHzRounded != next.activeHzRounded ||
+            prev.maxHzRounded != next.maxHzRounded ||
+            prev.supportedHzList != next.supportedHzList ||
+            prev.activeModeId != next.activeModeId ||
+            prev.preferredModeId != next.preferredModeId ||
+            prev.autoHighRateEnabled != next.autoHighRateEnabled
+        ) {
+            _state.value = next
+        }
     }
 }
