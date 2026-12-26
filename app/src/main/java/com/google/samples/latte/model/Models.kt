@@ -41,6 +41,7 @@ data class SyncPlaybackState(
     val positionSeconds: Float = 0f,
     val lastUpdatedEpochMs: Long = System.currentTimeMillis(),
     val updatedByUid: String = "",
+    val roomType: String = "CHAT_SHARED",
     val listenerProfiles: List<UserProfile> = emptyList()
 ) {
     /**

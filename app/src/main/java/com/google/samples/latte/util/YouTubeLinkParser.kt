@@ -50,32 +50,43 @@ object YouTubeLinkParser {
 
         val sourceType = detectSourceType(rawUrl)
         val canonicalWatchUrl = "https://www.youtube.com/watch?v=$videoId"
-        val highResThumb = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        var resolvedThumb = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
         var resolvedTitle = if (sourceType == MusicSourceType.YOUTUBE_MUSIC) {
             "Bản nhạc YouTube Music ($videoId)"
         } else {
             "Video âm nhạc YouTube ($videoId)"
         }
-        var resolvedArtist = "YouTube Artist"
+        var resolvedArtist = "YouTube Music"
 
         try {
             val encoded = URLEncoder.encode(canonicalWatchUrl, "UTF-8")
             val oembedEndpoint = URL("https://www.youtube.com/oembed?url=$encoded&format=json")
             val conn = (oembedEndpoint.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
+                connectTimeout = 6000
+                readTimeout = 6000
                 requestMethod = "GET"
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                )
             }
             if (conn.responseCode == HttpURLConnection.HTTP_OK) {
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(body)
-                resolvedTitle = json.optString("title", resolvedTitle)
+                resolvedTitle = json.optString("title", resolvedTitle).ifBlank { resolvedTitle }
                 resolvedArtist = json.optString("author_name", resolvedArtist)
                     .removeSuffix(" - Topic")
+                    .ifBlank { resolvedArtist }
+                val oembedThumb = json.optString("thumbnail_url", "")
+                if (oembedThumb.startsWith("http")) {
+                    resolvedThumb = oembedThumb
+                }
             }
             conn.disconnect()
         } catch (_: Exception) {
+            // Nếu oEmbed lỗi mạng, kiểm tra nhanh mqdefault làm dự phòng ổn định nhất cho mọi video YT
+            resolvedThumb = "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
         }
 
         Result.success(
@@ -83,7 +94,7 @@ object YouTubeLinkParser {
                 videoId = videoId,
                 title = resolvedTitle,
                 artist = resolvedArtist,
-                thumbnailUrl = highResThumb,
+                thumbnailUrl = resolvedThumb,
                 sourceType = sourceType,
                 originalUrl = rawUrl.trim(),
                 addedByUid = addedByUid,

@@ -1,7 +1,14 @@
 package com.google.samples.latte
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
+import androidx.compose.runtime.DisposableEffect
+import com.google.samples.latte.service.MusicPlaybackService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -166,6 +173,49 @@ fun LatteAppRoot(vm: MainViewModel) {
         snackbarMsg?.let {
             snackbarHostState.showSnackbar(it)
             vm.clearSnackbar()
+        }
+    }
+
+    // Đồng bộ phát nhạc nền qua Foreground Service Notification + nhận nút Play/Pause từ thanh thông báo
+    DisposableEffect(activeSyncState?.currentTrack?.videoId, activeSyncState?.isPlaying) {
+        val cur = activeSyncState
+        val track = cur?.currentTrack
+        if (track != null) {
+            MusicPlaybackService.syncState(
+                context = context,
+                title = track.title,
+                artist = track.artist,
+                isPlaying = cur.isPlaying
+            )
+        } else {
+            MusicPlaybackService.stop(context)
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == MusicPlaybackService.BROADCAST_CONTROL && cur != null && loggedInUser != null) {
+                    val nextPlay = intent.getBooleanExtra(MusicPlaybackService.EXTRA_IS_PLAYING, true)
+                    vm.repository.updateSyncPlayback(
+                        roomId = cur.roomId,
+                        isPlaying = nextPlay,
+                        positionSeconds = cur.expectedPositionNow(serverOffsetMs),
+                        actorUid = loggedInUser.uid
+                    )
+                }
+            }
+        }
+        val filter = IntentFilter(MusicPlaybackService.BROADCAST_CONTROL)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -364,9 +414,6 @@ fun LatteAppRoot(vm: MainViewModel) {
                                                 actorUid = loggedInUser.uid
                                             )
                                         },
-                                        onSkipNext = {
-                                            vm.repository.skipToNextInQueue(syncState.roomId, loggedInUser.uid)
-                                        },
                                         onReSyncNow = { sec ->
                                             vm.repository.updateSyncPlayback(
                                                 roomId = syncState.roomId,
@@ -377,7 +424,8 @@ fun LatteAppRoot(vm: MainViewModel) {
                                             vm.showMessage("Đã đồng bộ lại thời gian phát cho cả phòng!")
                                         },
                                         onCloseRoom = {
-                                            vm.repository.leaveActiveSyncRoom(loggedInUser.uid)
+                                            vm.repository.leaveActiveSyncRoom(loggedInUser)
+                                            MusicPlaybackService.stop(context)
                                         }
                                     )
                                 }

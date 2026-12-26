@@ -235,9 +235,12 @@ private fun ListeningBoxGridCard(
 ) {
     val isWaitingForStranger = box.guest == null
     val isUserInside = box.host.uid == currentUserUid || box.guest?.uid == currentUserUid
+    val isFullForOthers = !isWaitingForStranger && !isUserInside
 
     Card(
-        onClick = onClick,
+        onClick = {
+            if (!isFullForOthers) onClick()
+        },
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isUserInside)
@@ -311,7 +314,7 @@ private fun ListeningBoxGridCard(
             // Thông tin bài hát YouTube / YT Music
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AsyncImage(
-                    model = box.track.thumbnailUrl,
+                    model = box.track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${box.track.videoId}/mqdefault.jpg" },
                     contentDescription = box.track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -350,39 +353,41 @@ private fun ListeningBoxGridCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Nhãn trạng thái dưới đáy ô
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (isWaitingForStranger)
-                    MaterialTheme.colorScheme.primary
-                else
-                    MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 10.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
+            // Chỉ hiển thị nút "Bấm nghe cùng" khi còn chỗ; khi đã đủ 2 người thì ẩn hẳn nút
+            if (!isFullForOthers) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isWaitingForStranger)
+                        MaterialTheme.colorScheme.primary
+                    else
+                        MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Headphones,
-                        contentDescription = null,
-                        tint = if (isWaitingForStranger)
-                            MaterialTheme.colorScheme.onPrimary
-                        else
-                            MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (isWaitingForStranger) "Bấm nghe cùng" else "Đang kết nối 2/2",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isWaitingForStranger)
-                            MaterialTheme.colorScheme.onPrimary
-                        else
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                    Row(
+                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = if (isWaitingForStranger)
+                                MaterialTheme.colorScheme.onPrimary
+                            else
+                                MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isWaitingForStranger) "Bấm nghe cùng" else "Đang nghe cùng",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isWaitingForStranger)
+                                MaterialTheme.colorScheme.onPrimary
+                            else
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
             }
         }
@@ -552,7 +557,7 @@ private fun LiveListeningBoxRoomSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AsyncImage(
-                        model = box.track.thumbnailUrl,
+                        model = box.track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${box.track.videoId}/mqdefault.jpg" },
                         contentDescription = box.track.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

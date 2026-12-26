@@ -162,13 +162,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     roomLabel = "Nghe chung • ${conversation.partner.displayName}",
                     track = track,
                     actor = user,
-                    playImmediately = playNow
+                    playImmediately = playNow,
+                    roomType = "CHAT_SHARED"
                 )
                 repository.sendMessage(
                     conversationId = conversation.id,
                     sender = user,
                     type = MessageType.MUSIC_SYNC,
-                    text = if (playNow) "Đã phát đồng bộ bài hát mới" else "Đã thêm vào hàng chờ phát chung",
+                    text = "Đã phát đồng bộ bài hát mới",
                     attachedTrack = track
                 )
             }.onFailure { err ->

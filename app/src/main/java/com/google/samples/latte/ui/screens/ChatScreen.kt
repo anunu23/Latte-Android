@@ -253,7 +253,7 @@ private fun ConversationListView(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (activeRoom?.currentTrack != null) {
+                            if (activeRoom?.isPlaying == true && activeRoom.currentTrack != null) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Surface(
                                     shape = RoundedCornerShape(50),
@@ -698,35 +698,19 @@ private fun ChatRoomView(
                     )
                 }
 
-                Row(
+                Button(
+                    enabled = !isResolvingLink && ytUrl.isNotBlank(),
+                    onClick = {
+                        onAddYoutubeMusic(ytUrl, true)
+                        showMusicSyncSheet = false
+                    },
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    shape = RoundedCornerShape(50)
                 ) {
-                    FilledTonalButton(
-                        enabled = !isResolvingLink && ytUrl.isNotBlank(),
-                        onClick = {
-                            onAddYoutubeMusic(ytUrl, false)
-                            showMusicSyncSheet = false
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text("Thêm vào hàng chờ")
-                    }
-                    Button(
-                        enabled = !isResolvingLink && ytUrl.isNotBlank(),
-                        onClick = {
-                            onAddYoutubeMusic(ytUrl, true)
-                            showMusicSyncSheet = false
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        if (isResolvingLink) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text("Phát đồng bộ ngay")
-                        }
+                    if (isResolvingLink) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Thêm & phát ngay")
                     }
                 }
                 Spacer(modifier = Modifier.height(18.dp))
@@ -859,7 +843,7 @@ private fun ChatMessageBubble(
                     ) {
                         if (track != null) {
                             AsyncImage(
-                                model = track.thumbnailUrl,
+                                model = track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg" },
                                 contentDescription = track.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))

@@ -72,7 +72,7 @@ class LatteRepository(context: Context) {
         videoId = "jfKfPfyJRdk",
         title = "lofi hip hop radio 📚 beats to relax/study to",
         artist = "Lofi Girl",
-        thumbnailUrl = "https://i.ytimg.com/vi/jfKfPfyJRdk/hqdefault.jpg",
+        thumbnailUrl = "https://i.ytimg.com/vi/jfKfPfyJRdk/mqdefault.jpg",
         sourceType = MusicSourceType.YOUTUBE_MUSIC,
         originalUrl = "https://music.youtube.com/watch?v=jfKfPfyJRdk",
         addedByUid = userLanAnh.uid,
@@ -83,7 +83,7 @@ class LatteRepository(context: Context) {
         videoId = "F5tS5m86bOI",
         title = "Lạ Lùng",
         artist = "Vũ.",
-        thumbnailUrl = "https://i.ytimg.com/vi/F5tS5m86bOI/hqdefault.jpg",
+        thumbnailUrl = "https://i.ytimg.com/vi/F5tS5m86bOI/mqdefault.jpg",
         sourceType = MusicSourceType.YOUTUBE_MUSIC,
         originalUrl = "https://music.youtube.com/watch?v=F5tS5m86bOI",
         addedByUid = userHoangNam.uid,
@@ -94,7 +94,7 @@ class LatteRepository(context: Context) {
         videoId = "4xDzrJKXOOY",
         title = "synthwave radio 🌌 beats to chill/game to",
         artist = "Lofi Girl Synthwave",
-        thumbnailUrl = "https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg",
+        thumbnailUrl = "https://i.ytimg.com/vi/4xDzrJKXOOY/mqdefault.jpg",
         sourceType = MusicSourceType.YOUTUBE,
         originalUrl = "https://www.youtube.com/watch?v=4xDzrJKXOOY",
         addedByUid = userThaoVy.uid,
@@ -105,7 +105,7 @@ class LatteRepository(context: Context) {
         videoId = "Dx5qFachd3A",
         title = "Relaxing Jazz Piano Radio - Slow Jazz Music",
         artist = "Cafe Music BGM",
-        thumbnailUrl = "https://i.ytimg.com/vi/Dx5qFachd3A/hqdefault.jpg",
+        thumbnailUrl = "https://i.ytimg.com/vi/Dx5qFachd3A/mqdefault.jpg",
         sourceType = MusicSourceType.YOUTUBE_MUSIC,
         originalUrl = "https://music.youtube.com/watch?v=Dx5qFachd3A",
         addedByUid = userQuocanh.uid,
@@ -534,7 +534,7 @@ class LatteRepository(context: Context) {
 
     // ================= MUSIC TIME-SYNC ENGINE =================
 
-    fun joinSyncRoom(roomId: String, roomLabel: String, user: UserProfile, initialTrack: MusicTrack? = null) {
+    fun joinSyncRoom(roomId: String, roomLabel: String, user: UserProfile, initialTrack: MusicTrack? = null, roomType: String = "CHAT_SHARED") {
         _syncRooms.update { rooms ->
             val existing = rooms[roomId]
             val updated = if (existing != null) {
@@ -553,6 +553,7 @@ class LatteRepository(context: Context) {
                     positionSeconds = 0f,
                     lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
                     updatedByUid = user.uid,
+                    roomType = roomType,
                     listenerProfiles = listOf(user)
                 )
             }
@@ -567,26 +568,22 @@ class LatteRepository(context: Context) {
         roomLabel: String,
         track: MusicTrack,
         actor: UserProfile,
-        playImmediately: Boolean = true
+        playImmediately: Boolean = true,
+        roomType: String = "CHAT_SHARED"
     ) {
         _syncRooms.update { rooms ->
             val existing = rooms[roomId]
-            val nextQueue = if (existing == null) {
-                listOf(track)
-            } else if (existing.queue.any { it.videoId == track.videoId }) {
-                existing.queue
-            } else {
-                existing.queue + track
-            }
+            // Bỏ hàng chờ: thay thế hoàn toàn bài trước bằng bài vừa thêm và phát ngay từ 0s
             val nextState = SyncPlaybackState(
                 roomId = roomId,
                 roomLabel = existing?.roomLabel?.ifBlank { roomLabel } ?: roomLabel,
-                currentTrack = if (playImmediately || existing?.currentTrack == null) track else existing.currentTrack,
-                queue = nextQueue,
-                isPlaying = if (playImmediately) true else (existing?.isPlaying ?: true),
-                positionSeconds = if (playImmediately) 0f else (existing?.expectedPositionNow(_serverClockOffsetMs.value) ?: 0f),
+                currentTrack = track,
+                queue = listOf(track),
+                isPlaying = true,
+                positionSeconds = 0f,
                 lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
                 updatedByUid = actor.uid,
+                roomType = existing?.roomType ?: roomType,
                 listenerProfiles = (existing?.listenerProfiles.orEmpty().filterNot { it.uid == actor.uid } + actor)
             )
             pushRoomToFirebaseIfConfigured(nextState)
@@ -609,33 +606,52 @@ class LatteRepository(context: Context) {
         }
     }
 
-    fun skipToNextInQueue(roomId: String, actorUid: String) {
-        _syncRooms.update { rooms ->
-            val existing = rooms[roomId] ?: return@update rooms
-            if (existing.queue.size <= 1) return@update rooms
-            val currentIdx = existing.queue.indexOfFirst { it.videoId == existing.currentTrack?.videoId }
-            val nextTrack = existing.queue[(currentIdx + 1) % existing.queue.size]
-            val updated = existing.copy(
-                currentTrack = nextTrack,
-                isPlaying = true,
-                positionSeconds = 0f,
-                lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
-                updatedByUid = actorUid
-            )
-            pushRoomToFirebaseIfConfigured(updated)
-            rooms + (roomId to updated)
-        }
-    }
 
-    fun leaveActiveSyncRoom(userUid: String) {
+
+    fun leaveActiveSyncRoom(user: UserProfile) {
         val roomId = _activeSyncRoomId.value ?: return
+        val existing = _syncRooms.value[roomId]
         _syncRooms.update { rooms ->
-            val existing = rooms[roomId] ?: return@update rooms
-            rooms + (roomId to existing.copy(
-                listenerProfiles = existing.listenerProfiles.filterNot { it.uid == userUid }
+            val cur = rooms[roomId] ?: return@update rooms
+            // Thoát trình nghe nhạc = tắt nhạc hoàn toàn (xoá bài đang phát, hàng chờ & trạng thái phát)
+            rooms + (roomId to cur.copy(
+                currentTrack = null,
+                queue = emptyList(),
+                isPlaying = false,
+                positionSeconds = 0f,
+                listenerProfiles = cur.listenerProfiles.filterNot { it.uid == user.uid }
             ))
         }
         _activeSyncRoomId.value = null
+
+        // Nếu thoát trình nghe nhạc chung trong đoạn hội thoại -> gửi thông báo cho bên kia biết
+        if (existing?.roomType == "CHAT_SHARED") {
+            val matchedConv = _conversations.value.find { it.syncRoomId == roomId }
+            if (matchedConv != null) {
+                val noticeMsg = ChatMessage(
+                    id = "msg_leave_${UUID.randomUUID().toString().take(8)}",
+                    conversationId = matchedConv.id,
+                    sender = user,
+                    type = MessageType.TEXT,
+                    text = "🔔 ${user.displayName} đã rời nghe nhạc chung",
+                    createdAtEpochMs = System.currentTimeMillis()
+                )
+                _messagesByConv.update { map ->
+                    val list = map[matchedConv.id].orEmpty()
+                    map + (matchedConv.id to (list + noticeMsg))
+                }
+                _conversations.update { list ->
+                    list.map { conv ->
+                        if (conv.id == matchedConv.id) {
+                            conv.copy(
+                                lastMessagePreview = "🔔 ${user.displayName} đã rời nghe nhạc chung",
+                                lastUpdatedEpochMs = System.currentTimeMillis()
+                            )
+                        } else conv
+                    }
+                }
+            }
+        }
     }
 
     private fun pushRoomToFirebaseIfConfigured(state: SyncPlaybackState) {
@@ -683,7 +699,8 @@ class LatteRepository(context: Context) {
             roomId = syncRoomId,
             roomLabel = "Ô nghe nhạc • ${host.displayName}",
             user = host,
-            initialTrack = track
+            initialTrack = track,
+            roomType = "CONNECT_BOX"
         )
         return newBox
     }
@@ -695,20 +712,33 @@ class LatteRepository(context: Context) {
      */
     fun enterListeningBox(boxId: String, user: UserProfile): ListeningBox? {
         var entered: ListeningBox? = null
+        var isFullForThirdUser = false
         _listeningBoxes.update { list ->
             list.map { box ->
                 if (box.id != boxId) box
                 else {
-                    val updatedBox = if (box.host.uid != user.uid && (box.guest == null || box.guest.uid == user.uid)) {
-                        box.copy(guest = user)
-                    } else {
-                        box
+                    val isHost = box.host.uid == user.uid
+                    val isGuest = box.guest?.uid == user.uid
+                    when {
+                        isHost || isGuest -> {
+                            entered = box
+                            box
+                        }
+                        box.guest == null -> {
+                            val updatedBox = box.copy(guest = user)
+                            entered = updatedBox
+                            updatedBox
+                        }
+                        else -> {
+                            // Đã đủ 2 người (host + guest) -> người thứ 3 không được phép vào nghe cùng
+                            isFullForThirdUser = true
+                            box
+                        }
                     }
-                    entered = updatedBox
-                    updatedBox
                 }
             }
         }
+        if (isFullForThirdUser) return null
         entered?.let { box ->
             val label = if (box.guest != null) {
                 "Ô nghe nhạc • ${box.host.displayName} & ${box.guest.displayName}"
@@ -719,7 +749,8 @@ class LatteRepository(context: Context) {
                 roomId = box.syncRoomId,
                 roomLabel = label,
                 user = user,
-                initialTrack = box.track
+                initialTrack = box.track,
+                roomType = "CONNECT_BOX"
             )
         }
         return entered

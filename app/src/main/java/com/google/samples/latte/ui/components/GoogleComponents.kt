@@ -1,21 +1,33 @@
 package com.google.samples.latte.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
-import android.view.View
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -52,6 +64,9 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,12 +74,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
@@ -88,11 +105,6 @@ import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.theme.GoogleMotion
 import com.google.samples.latte.util.TimeFormatters
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
-import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 import kotlin.math.abs
 
 @Composable
@@ -125,15 +137,15 @@ fun GoogleEqualizerBars(
     val heights = if (isPlaying) listOf(bar1, bar2, bar3, bar4) else listOf(0.25f, 0.25f, 0.25f, 0.25f)
 
     Row(
-        modifier = modifier.height(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+        modifier = modifier.height(13.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom
     ) {
         heights.forEach { ratio ->
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height((16 * ratio).dp)
+                    .width(2.5.dp)
+                    .height((13 * ratio).dp)
                     .clip(RoundedCornerShape(50))
                     .background(color)
             )
@@ -276,15 +288,15 @@ fun MusicSourceBadge(sourceType: MusicSourceType, modifier: Modifier = Modifier)
 
     Surface(color = bgColor, shape = RoundedCornerShape(50), modifier = modifier) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = if (isYtMusic) Icons.Rounded.MusicNote else Icons.Rounded.PlayCircle,
                 contentDescription = null,
                 tint = contentColor,
-                modifier = Modifier.size(12.dp)
+                modifier = Modifier.size(11.dp)
             )
             Text(
                 text = if (isYtMusic) "YT Music" else "YouTube",
@@ -296,25 +308,140 @@ fun MusicSourceBadge(sourceType: MusicSourceType, modifier: Modifier = Modifier)
     }
 }
 
-private fun unlockWebViewAudioAutoplay(view: View) {
-    if (view is WebView) {
-        view.settings.mediaPlaybackRequiresUserGesture = false
-        view.settings.javaScriptEnabled = true
-        view.settings.domStorageEnabled = true
-    } else if (view is ViewGroup) {
-        for (i in 0 until view.childCount) {
-            unlockWebViewAudioAutoplay(view.getChildAt(i))
-        }
-    }
+/**
+ * Động cơ phát nhạc nhúng YouTube IFrame trực tiếp bằng Android WebView + HTTPS Referer chuẩn:
+ * - Giải quyết triệt để lỗi YouTube chặn phát (Error 152-4 / 153 / Ô đen không tiếng của thư viện cũ)
+ *   bằng cách nạp trang HTML qua baseUrl = "https://www.youtube-nocookie.com" và cấu hình Cookie của bên thứ 3 +
+ *   Desktop Chrome User-Agent + giả lập thao tác chạm mở khóa AudioContext của Chromium.
+ * - Tách hoàn toàn ảnh bìa (AsyncImage) khỏi WebView để ảnh cover bài hát luôn hiển thị sắc nét ngay lập tức!
+ */
+private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPlay: Boolean): String {
+    val autoPlayFlag = if (autoPlay) 1 else 0
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+            <meta name="referrer" content="strict-origin-when-cross-origin">
+            <style>
+                html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+                #player { width: 100%; height: 100%; border: 0; }
+            </style>
+        </head>
+        <body>
+            <div id="player"></div>
+            <script>
+                var player = null;
+                var isReady = false;
+                var progressTimer = null;
+
+                var tag = document.createElement('script');
+                tag.src = "https://www.youtube.com/iframe_api";
+                var firstScriptTag = document.getElementsByTagName('script')[0];
+                firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+
+                function onYouTubeIframeAPIReady() {
+                    player = new YT.Player('player', {
+                        width: '100%',
+                        height: '100%',
+                        videoId: '$initialVideoId',
+                        host: 'https://www.youtube-nocookie.com',
+                        playerVars: {
+                            'autoplay': $autoPlayFlag,
+                            'playsinline': 1,
+                            'controls': 0,
+                            'rel': 0,
+                            'iv_load_policy': 3,
+                            'modestbranding': 1,
+                            'fs': 0,
+                            'start': $startSec,
+                            'origin': 'https://www.youtube-nocookie.com'
+                        },
+                        events: {
+                            'onReady': function(event) {
+                                isReady = true;
+                                event.target.unMute();
+                                event.target.setVolume(100);
+                                if ($autoPlayFlag === 1) {
+                                    event.target.playVideo();
+                                }
+                                if (window.LatteBridge) window.LatteBridge.onReady();
+                                startTimer();
+                            },
+                            'onStateChange': function(event) {
+                                if (window.LatteBridge) window.LatteBridge.onState(event.data);
+                            },
+                            'onError': function(event) {
+                                if (window.LatteBridge) window.LatteBridge.onError(event.data);
+                            }
+                        }
+                    });
+                }
+
+                function startTimer() {
+                    if (progressTimer) clearInterval(progressTimer);
+                    progressTimer = setInterval(function() {
+                        if (isReady && player && player.getCurrentTime) {
+                            var t = player.getCurrentTime() || 0;
+                            var d = player.getDuration ? (player.getDuration() || 0) : 0;
+                            if (window.LatteBridge) window.LatteBridge.onTime(t, d);
+                        }
+                    }, 400);
+                }
+
+                function latteLoadTrack(vid, sec, shouldPlay) {
+                    if (!isReady || !player) return;
+                    player.unMute();
+                    player.setVolume(100);
+                    if (shouldPlay) {
+                        player.loadVideoById({'videoId': vid, 'startSeconds': sec});
+                    } else {
+                        player.cueVideoById({'videoId': vid, 'startSeconds': sec});
+                    }
+                }
+
+                function latteSetPlaying(shouldPlay) {
+                    if (!isReady || !player) return;
+                    player.unMute();
+                    if (shouldPlay) player.playVideo();
+                    else player.pauseVideo();
+                }
+
+                function latteSeekTo(sec) {
+                    if (!isReady || !player) return;
+                    player.seekTo(sec, true);
+                }
+            </script>
+        </body>
+        </html>
+    """.trimIndent()
 }
 
+private fun simulateTapToUnlockAudio(webView: WebView) {
+    val now = SystemClock.uptimeMillis()
+    val x = (webView.width / 2f).coerceAtLeast(10f)
+    val y = (webView.height / 2f).coerceAtLeast(10f)
+    val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+    val up = MotionEvent.obtain(now, now + 35, MotionEvent.ACTION_UP, x, y, 0)
+    webView.dispatchTouchEvent(down)
+    webView.dispatchTouchEvent(up)
+    down.recycle()
+    up.recycle()
+}
+
+/**
+ * Thanh Trình Phát Nhạc Đồng Bộ Gọn Nhẹ (Không nút sổ xuống, không hàng chờ):
+ * - Thêm link mới sẽ lập tức thay thế và phát bài vừa thêm, xoá bài cũ.
+ * - Luôn hiển thị: Ảnh cover, Tên bài hát, Thời gian (hiện tại / tổng), Thanh tiến trình kéo tua được,
+ *   nút Play/Pause, nút Đồng bộ lại và nút Đóng.
+ */
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun GlobalSyncedMusicBar(
     syncState: SyncPlaybackState,
     currentUserUid: String,
     serverClockOffsetMs: Long,
     onTogglePlayPause: (Boolean, Float) -> Unit,
-    onSkipNext: () -> Unit,
     onReSyncNow: (Float) -> Unit,
     onCloseRoom: () -> Unit,
     modifier: Modifier = Modifier
@@ -324,260 +451,234 @@ fun GlobalSyncedMusicBar(
 
     val latestSyncState by rememberUpdatedState(syncState)
     val latestOffsetMs by rememberUpdatedState(serverClockOffsetMs)
-    val latestOnSkipNext by rememberUpdatedState(onSkipNext)
 
-    var expandedVideo by remember { mutableStateOf(false) }
-    var ytPlayerRef by remember { mutableStateOf<YouTubePlayer?>(null) }
-    var loadedVideoId by remember { mutableStateOf<String?>(null) }
+    var isPlayerReady by remember { mutableStateOf(false) }
+    var loadedVideoId by remember { mutableStateOf(track.videoId) }
     var localCurrentSecond by remember { mutableFloatStateOf(syncState.positionSeconds) }
+    var totalDurationSecond by remember { mutableFloatStateOf(0f) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubTargetSecond by remember { mutableFloatStateOf(0f) }
     var embedErrorText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(track.videoId, syncState.isPlaying, syncState.lastUpdatedEpochMs) {
-        val player = ytPlayerRef ?: return@LaunchedEffect
-        val targetPos = syncState.expectedPositionNow(serverClockOffsetMs)
-
-        if (loadedVideoId != track.videoId) {
-            loadedVideoId = track.videoId
-            embedErrorText = null
-            if (syncState.isPlaying) {
-                player.loadVideo(track.videoId, targetPos)
-            } else {
-                player.cueVideo(track.videoId, targetPos)
+    val webView = remember(context) {
+        WebView(context).apply {
+            setBackgroundColor(AndroidColor.BLACK)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                cacheMode = WebSettings.LOAD_DEFAULT
+                loadsImagesAutomatically = true
+                userAgentString =
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
             }
-        } else {
-            if (abs(localCurrentSecond - targetPos) > 2.0f) {
-                player.seekTo(targetPos)
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val host = request?.url?.host.orEmpty()
+                    return !(host.contains("youtube.com") || host.contains("youtube-nocookie.com") || host.contains("googlevideo.com"))
+                }
             }
-            if (syncState.isPlaying) player.play() else player.pause()
-        }
-    }
 
-    val playerView = remember(context) {
-        YouTubePlayerView(context).apply {
-            enableAutomaticInitialization = false
-            enableBackgroundPlayback(true)
-
-            val options = IFramePlayerOptions.Builder()
-                .controls(1)
-                .rel(0)
-                .ivLoadPolicy(3)
-                .ccLoadPolicy(0)
-                .origin("https://www.youtube.com")
-                .build()
-
-            initialize(
-                object : AbstractYouTubePlayerListener() {
-                    override fun onReady(youTubePlayer: YouTubePlayer) {
-                        unlockWebViewAudioAutoplay(this@apply)
-                        ytPlayerRef = youTubePlayer
-                        val cur = latestSyncState
-                        val curTrack = cur.currentTrack ?: return
-                        loadedVideoId = curTrack.videoId
-                        embedErrorText = null
-                        val startSec = cur.expectedPositionNow(latestOffsetMs)
-                        if (cur.isPlaying) {
-                            youTubePlayer.loadVideo(curTrack.videoId, startSec)
-                        } else {
-                            youTubePlayer.cueVideo(curTrack.videoId, startSec)
+            addJavascriptInterface(
+                object {
+                    @JavascriptInterface
+                    fun onReady() {
+                        post {
+                            isPlayerReady = true
+                            embedErrorText = null
+                            simulateTapToUnlockAudio(this@apply)
+                            val cur = latestSyncState
+                            val curTrack = cur.currentTrack ?: return@post
+                            val targetSec = cur.expectedPositionNow(latestOffsetMs)
+                            loadedVideoId = curTrack.videoId
+                            localCurrentSecond = targetSec
+                            evaluateJavascript(
+                                "latteLoadTrack('${curTrack.videoId}', $targetSec, ${cur.isPlaying});",
+                                null
+                            )
                         }
                     }
 
-                    override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
-                        localCurrentSecond = second
-                    }
-
-                    override fun onStateChange(
-                        youTubePlayer: YouTubePlayer,
-                        state: PlayerConstants.PlayerState
-                    ) {
-                        if (state == PlayerConstants.PlayerState.ENDED && latestSyncState.queue.size > 1) {
-                            latestOnSkipNext()
+                    @JavascriptInterface
+                    fun onTime(sec: Float, duration: Float) {
+                        if (!sec.isNaN() && sec >= 0f) {
+                            post {
+                                if (!isScrubbing) {
+                                    localCurrentSecond = sec
+                                }
+                                if (!duration.isNaN() && duration > 0f) {
+                                    totalDurationSecond = duration
+                                }
+                            }
                         }
                     }
 
-                    override fun onError(
-                        youTubePlayer: YouTubePlayer,
-                        error: PlayerConstants.PlayerError
-                    ) {
-                        embedErrorText = when (error) {
-                            PlayerConstants.PlayerError.VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER ->
-                                "Bài này bị hãng đĩa chặn phát nhúng ngoài YouTube"
-                            PlayerConstants.PlayerError.VIDEO_NOT_FOUND ->
-                                "Không tìm thấy video hoặc video riêng tư"
-                            else -> "Lỗi tải luồng nhạc ($error)"
+                    @JavascriptInterface
+                    fun onState(code: Int) {
+                        post {
+                            if (code == 1) embedErrorText = null
+                        }
+                    }
+
+                    @JavascriptInterface
+                    fun onError(errCode: Int) {
+                        post {
+                            embedErrorText = when (errCode) {
+                                101, 150, 152, 153 -> "Chủ bản quyền tắt nhúng • Chạm ↗ mở YT Music"
+                                100 -> "Không tìm thấy video hoặc video riêng tư"
+                                else -> "Lỗi tải luồng nhạc ($errCode)"
+                            }
                         }
                     }
                 },
-                true,
-                options
+                "LatteBridge"
             )
-            post { unlockWebViewAudioAutoplay(this) }
+
+            val initStart = syncState.expectedPositionNow(serverClockOffsetMs).toInt().coerceAtLeast(0)
+            val html = buildDirectYouTubeHtml(
+                initialVideoId = track.videoId,
+                startSec = initStart,
+                autoPlay = syncState.isPlaying
+            )
+            loadDataWithBaseURL(
+                "https://www.youtube-nocookie.com",
+                html,
+                "text/html",
+                "UTF-8",
+                null
+            )
         }
     }
 
-    DisposableEffect(playerView) {
-        onDispose { playerView.release() }
+    DisposableEffect(webView) {
+        onDispose {
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            webView.destroy()
+        }
     }
+
+    LaunchedEffect(track.videoId, syncState.isPlaying, syncState.lastUpdatedEpochMs, isPlayerReady) {
+        if (!isPlayerReady) return@LaunchedEffect
+        val targetPos = syncState.expectedPositionNow(serverClockOffsetMs)
+        if (loadedVideoId != track.videoId) {
+            loadedVideoId = track.videoId
+            localCurrentSecond = 0f
+            totalDurationSecond = 0f
+            embedErrorText = null
+            webView.evaluateJavascript(
+                "latteLoadTrack('${track.videoId}', 0, true);",
+                null
+            )
+            webView.postDelayed({ simulateTapToUnlockAudio(webView) }, 250)
+        } else {
+            if (!isScrubbing && abs(localCurrentSecond - targetPos) > 2.2f) {
+                webView.evaluateJavascript("latteSeekTo($targetPos);", null)
+            }
+            webView.evaluateJavascript("latteSetPlaying(${syncState.isPlaying});", null)
+        }
+    }
+
+    var coverUrl by remember(track.videoId, track.thumbnailUrl) {
+        mutableStateOf(
+            track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg" }
+        )
+    }
+
+    val displaySec = if (isScrubbing) scrubTargetSecond else localCurrentSecond
+    val maxSec = totalDurationSecond.coerceAtLeast(displaySec + 1f)
 
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(18.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (expandedVideo) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(196.dp)
-                        .padding(start = 10.dp, end = 10.dp, top = 10.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black)
-                ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = {
-                            (playerView.parent as? ViewGroup)?.removeView(playerView)
-                            playerView
-                        }
-                    )
-                }
-            }
-
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expandedVideo = !expandedVideo }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!expandedVideo) {
-                    Box(
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    AndroidView(
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black)
-                    ) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = {
-                                (playerView.parent as? ViewGroup)?.removeView(playerView)
-                                playerView
-                            }
-                        )
-                    }
-                } else {
+                            .fillMaxSize()
+                            .alpha(0.03f),
+                        factory = {
+                            (webView.parent as? ViewGroup)?.removeView(webView)
+                            webView
+                        }
+                    )
                     AsyncImage(
-                        model = track.thumbnailUrl,
+                        model = coverUrl,
                         contentDescription = track.title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                        onError = {
+                            val fallback = "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg"
+                            if (coverUrl != fallback) coverUrl = fallback
+                        },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        GoogleEqualizerBars(isPlaying = syncState.isPlaying && embedErrorText == null)
-                        Text(
-                            text = "${TimeFormatters.formatDurationSeconds(localCurrentSecond)} • ${syncState.queue.size} bài",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        MusicSourceBadge(sourceType = track.sourceType)
-                    }
                     Text(
                         text = track.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = embedErrorText ?: (track.artist + " • Chạm để " + if (expandedVideo) "thu gọn" else "mở MV"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (embedErrorText != null)
-                            MaterialTheme.colorScheme.error
-                        else
-                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                FilledTonalIconButton(
-                    onClick = {
-                        val nextPlay = !syncState.isPlaying
-                        if (nextPlay) ytPlayerRef?.play() else ytPlayerRef?.pause()
-                        onTogglePlayPause(nextPlay, localCurrentSecond)
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = if (syncState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = "Phát / Tạm dừng",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                if (syncState.queue.size > 1) {
-                    IconButton(onClick = onSkipNext, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Bài tiếp theo",
-                            modifier = Modifier.size(19.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        GoogleEqualizerBars(isPlaying = syncState.isPlaying && embedErrorText == null)
+                        val timeText = if (totalDurationSecond > 0f) {
+                            "${TimeFormatters.formatDurationSeconds(displaySec)} / ${TimeFormatters.formatDurationSeconds(totalDurationSecond)}"
+                        } else {
+                            TimeFormatters.formatDurationSeconds(displaySec)
+                        }
+                        Text(
+                            text = embedErrorText ?: "$timeText • ${track.artist}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (embedErrorText != null)
+                                MaterialTheme.colorScheme.error
+                            else
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        val target = syncState.expectedPositionNow(serverClockOffsetMs)
-                        ytPlayerRef?.seekTo(target)
-                        onReSyncNow(localCurrentSecond)
-                    },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = "Đồng bộ thời gian",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(onClick = onCloseRoom, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Đóng trình phát",
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            if (embedErrorText != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Surface(
+                if (embedErrorText != null) {
+                    IconButton(
                         onClick = {
                             val intent = Intent(
                                 Intent.ACTION_VIEW,
@@ -585,29 +686,86 @@ fun GlobalSyncedMusicBar(
                             )
                             context.startActivity(intent)
                         },
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.errorContainer
+                        modifier = Modifier.size(30.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Mở trực tiếp trên YT Music",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInNew,
+                            contentDescription = "Mở trên YT Music",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
                 }
+
+                FilledTonalIconButton(
+                    onClick = {
+                        val nextPlay = !syncState.isPlaying
+                        simulateTapToUnlockAudio(webView)
+                        webView.evaluateJavascript("latteSetPlaying($nextPlay);", null)
+                        onTogglePlayPause(nextPlay, localCurrentSecond)
+                    },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (syncState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = "Phát / Tạm dừng",
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        val target = syncState.expectedPositionNow(serverClockOffsetMs)
+                        webView.evaluateJavascript("latteSeekTo($target); latteSetPlaying(true);", null)
+                        onReSyncNow(localCurrentSecond)
+                    },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = "Đồng bộ thời gian",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onCloseRoom,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Đóng trình phát",
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
+
+            // Thanh tiến trình luôn hiển thị ngay trên trình phát (kéo tua đồng bộ cho cả phòng)
+            Slider(
+                value = displaySec.coerceIn(0f, maxSec),
+                onValueChange = { value ->
+                    isScrubbing = true
+                    scrubTargetSecond = value
+                },
+                onValueChangeFinished = {
+                    val target = scrubTargetSecond
+                    localCurrentSecond = target
+                    isScrubbing = false
+                    webView.evaluateJavascript("latteSeekTo($target);", null)
+                    onReSyncNow(target)
+                },
+                valueRange = 0f..maxSec,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .padding(horizontal = 2.dp)
+            )
         }
     }
 }

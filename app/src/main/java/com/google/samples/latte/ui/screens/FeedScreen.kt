@@ -399,7 +399,7 @@ private fun FeedPostCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AsyncImage(
-                            model = track.thumbnailUrl,
+                            model = track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg" },
                             contentDescription = track.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
