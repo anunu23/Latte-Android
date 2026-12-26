@@ -1,5 +1,6 @@
 package com.google.samples.latte.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -44,7 +45,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
@@ -55,6 +60,7 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,6 +85,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,9 +101,16 @@ import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.GoogleEqualizerBars
 import com.google.samples.latte.ui.components.MusicSourceBadge
+import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.ui.components.VideoPlayerDialog
 import com.google.samples.latte.util.TimeFormatters
+
+private enum class MusicSyncSourceChoice {
+    CHOOSER,
+    YOUTUBE,
+    AUDIO_FILE
+}
 
 @Composable
 fun ChatScreen(
@@ -121,6 +135,8 @@ fun ChatScreen(
     ) -> Unit,
     onToggleReaction: (convId: String, msgId: String, emoji: String) -> Unit,
     onAddSyncedYoutubeTrack: (conv: ChatConversation, rawUrl: String, playNow: Boolean) -> Unit,
+    onAddSyncedAudioFileUri: (conv: ChatConversation, uri: Uri) -> Unit,
+    onAddSyncedDirectAudioUrl: (conv: ChatConversation, rawUrl: String) -> Unit,
     onJoinConversationSync: (ChatConversation, MusicTrack?) -> Unit
 ) {
     val selectedConv = conversations.find { it.id == activeConversationId }
@@ -157,6 +173,12 @@ fun ChatScreen(
                 },
                 onAddYoutubeMusic = { url, playNow ->
                     onAddSyncedYoutubeTrack(targetConv, url, playNow)
+                },
+                onAddAudioFileUri = { uri ->
+                    onAddSyncedAudioFileUri(targetConv, uri)
+                },
+                onAddDirectAudioUrl = { url ->
+                    onAddSyncedDirectAudioUrl(targetConv, url)
                 },
                 onConnectSyncBar = { clickedTrack ->
                     onJoinConversationSync(targetConv, clickedTrack)
@@ -315,6 +337,8 @@ private fun ChatRoomView(
     ) -> Unit,
     onToggleReaction: (msgId: String, emoji: String) -> Unit,
     onAddYoutubeMusic: (url: String, playNow: Boolean) -> Unit,
+    onAddAudioFileUri: (uri: Uri) -> Unit,
+    onAddDirectAudioUrl: (url: String) -> Unit,
     onConnectSyncBar: (MusicTrack?) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -390,7 +414,7 @@ private fun ChatRoomView(
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
                     }
-                    MusicSourceBadge(roomSyncState.currentTrack.sourceType)
+                    MusicSourceBadge(roomSyncState.currentTrack.sourceType, roomSyncState.currentTrack.audioFormat)
                 }
             }
         }
@@ -657,7 +681,19 @@ private fun ChatRoomView(
     }
 
     if (showMusicSyncSheet) {
+        var sourceMode by remember { mutableStateOf(MusicSyncSourceChoice.CHOOSER) }
         var ytUrl by remember { mutableStateOf("") }
+        var directAudioUrl by remember { mutableStateOf("") }
+
+        val audioFilePicker = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                onAddAudioFileUri(uri)
+                showMusicSyncSheet = false
+            }
+        }
+
         ModalBottomSheet(onDismissRequest = { showMusicSyncSheet = false }) {
             Column(
                 modifier = Modifier
@@ -665,52 +701,269 @@ private fun ChatRoomView(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Nghe nhạc chung đồng bộ thời gian", style = MaterialTheme.typography.titleLarge)
-                }
-                Text(
-                    text = "Dán link từ YouTube hoặc YouTube Music. Cả bạn và ${conversation.partner.displayName} sẽ nghe khớp từng giây.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = ytUrl,
-                    onValueChange = { ytUrl = it },
-                    label = { Text("Link YouTube hoặc YouTube Music") },
-                    placeholder = { Text("https://music.youtube.com/watch?v=...") },
-                    leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip(
-                        onClick = { ytUrl = "https://music.youtube.com/watch?v=jfKfPfyJRdk" },
-                        label = { Text("Mẫu YT Music Lofi") }
-                    )
-                    AssistChip(
-                        onClick = { ytUrl = "https://www.youtube.com/watch?v=4xDzrJKXOOY" },
-                        label = { Text("Mẫu YouTube Synth") }
+                ) {
+                    if (sourceMode != MusicSyncSourceChoice.CHOOSER) {
+                        FilledTonalIconButton(
+                            onClick = { sourceMode = MusicSyncSourceChoice.CHOOSER },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Chọn lại nguồn",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    } else {
+                        Icon(
+                            Icons.Rounded.QueueMusic,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = when (sourceMode) {
+                            MusicSyncSourceChoice.CHOOSER -> "Chọn nguồn nghe chung"
+                            MusicSyncSourceChoice.YOUTUBE -> "Link YouTube / YT Music"
+                            MusicSyncSourceChoice.AUDIO_FILE -> "File MP3 / AAC / OPUS / OGG"
+                        },
+                        style = MaterialTheme.typography.titleLarge
                     )
                 }
 
-                Button(
-                    enabled = !isResolvingLink && ytUrl.isNotBlank(),
-                    onClick = {
-                        onAddYoutubeMusic(ytUrl, true)
-                        showMusicSyncSheet = false
+                AnimatedContent(
+                    targetState = sourceMode,
+                    transitionSpec = {
+                        GoogleWindowTransitions.sharedAxisZ(
+                            drillingIn = targetState != MusicSyncSourceChoice.CHOOSER
+                        )
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    if (isResolvingLink) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text("Thêm & phát ngay")
+                    label = "music_source_mode"
+                ) { mode ->
+                    when (mode) {
+                        MusicSyncSourceChoice.CHOOSER -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "Chọn cách phát nhạc chung với ${conversation.partner.displayName}:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                // Lựa chọn 1: Link YouTube / YouTube Music
+                                Card(
+                                    onClick = { sourceMode = MusicSyncSourceChoice.YOUTUBE },
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = Color(0xFFFF0033).copy(alpha = 0.14f),
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Rounded.PlayCircle,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFD90429),
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Link YouTube / YouTube Music",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Dán link bài hát từ YouTube hoặc YT Music (phát qua trình phát IFrame)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Lựa chọn 2: File MP3 / AAC / OPUS / OGG (100% Native ExoPlayer)
+                                Card(
+                                    onClick = { sourceMode = MusicSyncSourceChoice.AUDIO_FILE },
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = Color(0xFF00796B).copy(alpha = 0.16f),
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Rounded.AudioFile,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF00695C),
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "File MP3 / AAC / OPUS / OGG",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "Chọn tệp từ máy hoặc dán link trực tiếp • Phát 100% Native ExoPlayer, chạy nền ổn định",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        MusicSyncSourceChoice.YOUTUBE -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "Dán link từ YouTube hoặc YouTube Music. Bài vừa thêm sẽ phát ngay và thay thế bài trước đó.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                OutlinedTextField(
+                                    value = ytUrl,
+                                    onValueChange = { ytUrl = it },
+                                    label = { Text("Link YouTube hoặc YouTube Music") },
+                                    placeholder = { Text("https://music.youtube.com/watch?v=...") },
+                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AssistChip(
+                                        onClick = { ytUrl = "https://music.youtube.com/watch?v=jfKfPfyJRdk" },
+                                        label = { Text("Mẫu YT Music Lofi") }
+                                    )
+                                    AssistChip(
+                                        onClick = { ytUrl = "https://www.youtube.com/watch?v=4xDzrJKXOOY" },
+                                        label = { Text("Mẫu YouTube Synth") }
+                                    )
+                                }
+
+                                Button(
+                                    enabled = !isResolvingLink && ytUrl.isNotBlank(),
+                                    onClick = {
+                                        onAddYoutubeMusic(ytUrl, true)
+                                        showMusicSyncSheet = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    if (isResolvingLink) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text("Thêm & phát ngay")
+                                    }
+                                }
+                            }
+                        }
+
+                        MusicSyncSourceChoice.AUDIO_FILE -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "Hỗ trợ định dạng MP3, AAC, M4A, OPUS, OGG. Phát bằng Media3 ExoPlayer thuần Native giúp chạy nền và tắt màn hình mượt mà.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                Button(
+                                    enabled = !isResolvingLink,
+                                    onClick = {
+                                        // Truyền thêm ogg và octet-stream vì một số trình quản lý tệp Android gán MIME khác nhau cho .opus / .aac
+                                        audioFilePicker.launch(
+                                            arrayOf("audio/*", "application/ogg", "application/octet-stream")
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Chọn file từ máy (MP3/AAC/OPUS/OGG)")
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    HorizontalDivider(modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = "  Hoặc dán link trực tiếp  ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    HorizontalDivider(modifier = Modifier.weight(1f))
+                                }
+
+                                OutlinedTextField(
+                                    value = directAudioUrl,
+                                    onValueChange = { directAudioUrl = it },
+                                    label = { Text("Link trực tiếp (.mp3, .aac, .opus, .ogg)") },
+                                    placeholder = { Text("https://example.com/music.mp3") },
+                                    leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                FilledTonalButton(
+                                    enabled = !isResolvingLink && directAudioUrl.isNotBlank(),
+                                    onClick = {
+                                        onAddDirectAudioUrl(directAudioUrl)
+                                        showMusicSyncSheet = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    if (isResolvingLink) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text("Phát ngay (Native ExoPlayer)")
+                                    }
+                                }
+
+                                Text(
+                                    text = "Lưu ý: tệp chọn từ bộ nhớ máy sẽ phát trực tiếp trên thiết bị của bạn; để người bên kia nghe cùng tệp nội bộ, sau này cần bật Firebase Storage tải tệp lên đám mây.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(18.dp))
@@ -842,16 +1095,14 @@ private fun ChatMessageBubble(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (track != null) {
-                            AsyncImage(
-                                model = track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg" },
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
+                            MusicTrackCover(
+                                track = track,
                                 modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            track?.let { MusicSourceBadge(it.sourceType) }
+                            track?.let { MusicSourceBadge(it.sourceType, it.audioFormat) }
                             Text(
                                 text = track?.title ?: message.text,
                                 style = MaterialTheme.typography.titleSmall,

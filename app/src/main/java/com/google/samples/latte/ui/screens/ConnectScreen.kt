@@ -74,6 +74,7 @@ import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.GoogleEqualizerBars
 import com.google.samples.latte.ui.components.MusicSourceBadge
+import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.PairedMusicBoxAvatars
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -272,7 +273,7 @@ private fun ListeningBoxGridCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MusicSourceBadge(sourceType = box.track.sourceType)
+                MusicSourceBadge(sourceType = box.track.sourceType, audioFormat = box.track.audioFormat)
                 GoogleEqualizerBars(isPlaying = true)
             }
 
@@ -313,10 +314,8 @@ private fun ListeningBoxGridCard(
 
             // Thông tin bài hát YouTube / YT Music
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(
-                    model = box.track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${box.track.videoId}/mqdefault.jpg" },
-                    contentDescription = box.track.title,
-                    contentScale = ContentScale.Crop,
+                MusicTrackCover(
+                    track = box.track,
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(10.dp))
@@ -556,17 +555,15 @@ private fun LiveListeningBoxRoomSheet(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AsyncImage(
-                        model = box.track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${box.track.videoId}/mqdefault.jpg" },
-                        contentDescription = box.track.title,
-                        contentScale = ContentScale.Crop,
+                    MusicTrackCover(
+                        track = box.track,
                         modifier = Modifier
                             .size(54.dp)
                             .clip(RoundedCornerShape(14.dp))
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        MusicSourceBadge(box.track.sourceType)
+                        MusicSourceBadge(box.track.sourceType, box.track.audioFormat)
                         Text(
                             text = box.track.title,
                             style = MaterialTheme.typography.titleSmall,

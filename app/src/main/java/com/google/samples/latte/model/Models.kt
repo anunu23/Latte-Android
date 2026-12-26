@@ -5,7 +5,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class MusicSourceType {
     YOUTUBE,
-    YOUTUBE_MUSIC
+    YOUTUBE_MUSIC,
+    AUDIO_FILE
 }
 
 @Serializable
@@ -28,8 +29,11 @@ data class MusicTrack(
     val sourceType: MusicSourceType = MusicSourceType.YOUTUBE_MUSIC,
     val originalUrl: String = "",
     val addedByUid: String = "",
-    val addedByName: String = ""
-)
+    val addedByName: String = "",
+    val audioFormat: String = ""
+) {
+    val isDirectAudio: Boolean get() = sourceType == MusicSourceType.AUDIO_FILE
+}
 
 @Serializable
 data class SyncPlaybackState(

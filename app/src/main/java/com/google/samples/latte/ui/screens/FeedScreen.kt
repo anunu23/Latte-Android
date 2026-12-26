@@ -84,6 +84,7 @@ import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.MusicSourceBadge
+import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.util.TimeFormatters
 
@@ -398,17 +399,15 @@ private fun FeedPostCard(
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AsyncImage(
-                            model = track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg" },
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
+                        MusicTrackCover(
+                            track = track,
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            MusicSourceBadge(sourceType = track.sourceType)
+                            MusicSourceBadge(sourceType = track.sourceType, audioFormat = track.audioFormat)
                             Text(
                                 text = track.title,
                                 style = MaterialTheme.typography.titleSmall,

@@ -2,6 +2,7 @@ package com.google.samples.latte.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.samples.latte.data.AuthRepository
@@ -11,6 +12,7 @@ import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.util.AudioFileResolver
 import com.google.samples.latte.util.DisplayRefreshRateManager
 import com.google.samples.latte.util.YouTubeLinkParser
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -174,6 +176,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }.onFailure { err ->
                 _snackbarMessage.value = err.message ?: "Link nhạc không hợp lệ"
+            }
+        }
+    }
+
+    fun addAudioFileFromUriToChatSync(
+        context: Context,
+        conversation: ChatConversation,
+        uri: Uri
+    ) {
+        val user = currentUser.value ?: return
+        viewModelScope.launch {
+            _isResolvingLink.value = true
+            val res = AudioFileResolver.resolveFromUri(
+                context = context,
+                uri = uri,
+                addedByUid = user.uid,
+                addedByName = user.displayName
+            )
+            _isResolvingLink.value = false
+            res.onSuccess { track ->
+                repository.playTrackInSyncRoom(
+                    roomId = conversation.syncRoomId,
+                    roomLabel = "Nghe chung • ${conversation.partner.displayName}",
+                    track = track,
+                    actor = user,
+                    playImmediately = true,
+                    roomType = "CHAT_SHARED"
+                )
+                repository.sendMessage(
+                    conversationId = conversation.id,
+                    sender = user,
+                    type = MessageType.MUSIC_SYNC,
+                    text = "Đã phát file âm thanh (${track.audioFormat})",
+                    attachedTrack = track
+                )
+                _snackbarMessage.value = "Đang phát Native (${track.audioFormat}): ${track.title}"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Không thể đọc tệp âm thanh"
+            }
+        }
+    }
+
+    fun addDirectAudioUrlToChatSync(
+        conversation: ChatConversation,
+        rawUrl: String
+    ) {
+        val user = currentUser.value ?: return
+        viewModelScope.launch {
+            _isResolvingLink.value = true
+            val res = AudioFileResolver.resolveFromDirectUrl(
+                rawUrl = rawUrl,
+                addedByUid = user.uid,
+                addedByName = user.displayName
+            )
+            _isResolvingLink.value = false
+            res.onSuccess { track ->
+                repository.playTrackInSyncRoom(
+                    roomId = conversation.syncRoomId,
+                    roomLabel = "Nghe chung • ${conversation.partner.displayName}",
+                    track = track,
+                    actor = user,
+                    playImmediately = true,
+                    roomType = "CHAT_SHARED"
+                )
+                repository.sendMessage(
+                    conversationId = conversation.id,
+                    sender = user,
+                    type = MessageType.MUSIC_SYNC,
+                    text = "Đã phát luồng âm thanh (${track.audioFormat})",
+                    attachedTrack = track
+                )
+                _snackbarMessage.value = "Đang phát Native (${track.audioFormat}): ${track.title}"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Link âm thanh không hợp lệ"
             }
         }
     }

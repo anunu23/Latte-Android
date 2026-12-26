@@ -8,9 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -19,26 +16,24 @@ import androidx.core.app.ServiceCompat
 import com.google.samples.latte.MainActivity
 import com.google.samples.latte.R
 
+/**
+ * Foreground Service chỉ phụ trách:
+ * 1. Hiển thị thông báo điều khiển media (Phát tiếp / Tạm dừng / Tắt)
+ * 2. Giữ tiến trình & PARTIAL_WAKE_LOCK khi màn hình tắt
+ *
+ * KHÔNG tự gọi AudioManager.requestAudioFocus() ở đây vì cả WebView (YouTube)
+ * và Media3 ExoPlayer (MP3/AAC/OPUS/OGG) đều tự quản lý AudioFocus riêng.
+ * Nếu Service giành quyền AudioFocus, chính trình phát của app sẽ bị đẩy vào AUDIOFOCUS_LOSS và tự dừng!
+ */
 class MusicPlaybackService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
-    private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
-
-    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                sendControlBroadcast(isPlaying = false, stopRoom = false)
-            }
-        }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -48,7 +43,6 @@ class MusicPlaybackService : Service() {
                 if (fromNotification) {
                     sendControlBroadcast(isPlaying = false, stopRoom = true)
                 }
-                releaseAudioFocus()
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -59,7 +53,6 @@ class MusicPlaybackService : Service() {
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Latte Music"
                 val artist = intent.getStringExtra(EXTRA_ARTIST) ?: "Nghe nhạc nền"
                 if (nextPlaying) {
-                    requestAudioFocus()
                     acquireWakeLock()
                 } else {
                     releaseWakeLock()
@@ -73,7 +66,6 @@ class MusicPlaybackService : Service() {
                 val artist = intent?.getStringExtra(EXTRA_ARTIST) ?: "Đang phát nhạc nền"
                 val isPlaying = intent?.getBooleanExtra(EXTRA_IS_PLAYING, true) ?: true
                 if (isPlaying) {
-                    requestAudioFocus()
                     acquireWakeLock()
                 } else {
                     releaseWakeLock()
@@ -85,7 +77,6 @@ class MusicPlaybackService : Service() {
     }
 
     override fun onDestroy() {
-        releaseAudioFocus()
         releaseWakeLock()
         super.onDestroy()
     }
@@ -99,7 +90,10 @@ class MusicPlaybackService : Service() {
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
         } catch (_: Exception) {
-            startForeground(NOTIFICATION_ID, notification)
+            try {
+                startForeground(NOTIFICATION_ID, notification)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -122,7 +116,7 @@ class MusicPlaybackService : Service() {
                 }
             }
             if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(4 * 60 * 60 * 1000L) // Tối đa 4 giờ tự nhả an toàn
+                wakeLock?.acquire(4 * 60 * 60 * 1000L)
             }
         } catch (_: Exception) {
         }
@@ -132,46 +126,6 @@ class MusicPlaybackService : Service() {
         try {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun requestAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                    .build()
-                    .also { audioFocusRequest = it }
-                am.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                am.requestAudioFocus(
-                    audioFocusChangeListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun releaseAudioFocus() {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                am.abandonAudioFocus(audioFocusChangeListener)
             }
         } catch (_: Exception) {
         }

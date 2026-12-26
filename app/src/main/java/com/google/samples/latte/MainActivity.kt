@@ -75,6 +75,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -210,24 +211,39 @@ fun LatteAppRoot(vm: MainViewModel) {
         }
     }
 
-    // Đồng bộ phát nhạc nền qua Foreground Service Notification + nhận nút Play/Pause từ thanh thông báo
-    DisposableEffect(activeSyncState?.currentTrack?.videoId, activeSyncState?.isPlaying) {
+    val latestSyncState by rememberUpdatedState(activeSyncState)
+    val latestCurrentUser by rememberUpdatedState(currentUser)
+    val latestServerOffsetMs by rememberUpdatedState(serverOffsetMs)
+    var wasMusicServiceStarted by remember { mutableStateOf(false) }
+
+    // Cập nhật thông báo phát nhạc nền Foreground Service khi đổi bài hoặc Play/Pause
+    LaunchedEffect(
+        activeSyncState?.currentTrack?.videoId,
+        activeSyncState?.currentTrack?.originalUrl,
+        activeSyncState?.isPlaying
+    ) {
         val cur = activeSyncState
         val track = cur?.currentTrack
         if (track != null) {
+            wasMusicServiceStarted = true
             MusicPlaybackService.syncState(
                 context = context,
                 title = track.title,
                 artist = track.artist,
                 isPlaying = cur.isPlaying
             )
-        } else {
+        } else if (wasMusicServiceStarted) {
+            wasMusicServiceStarted = false
             MusicPlaybackService.stop(context)
         }
+    }
 
+    // Đăng ký BroadcastReceiver 1 lần duy nhất để nhận nút Play/Pause/Tắt từ thanh thông báo
+    DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                val activeUser = currentUser
+                val cur = latestSyncState
+                val activeUser = latestCurrentUser
                 if (intent?.action == MusicPlaybackService.BROADCAST_CONTROL && cur != null && activeUser != null) {
                     val shouldStopRoom = intent.getBooleanExtra(MusicPlaybackService.EXTRA_STOP_ROOM, false)
                     if (shouldStopRoom) {
@@ -237,7 +253,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                         vm.repository.updateSyncPlayback(
                             roomId = cur.roomId,
                             isPlaying = nextPlay,
-                            positionSeconds = cur.expectedPositionNow(serverOffsetMs),
+                            positionSeconds = cur.expectedPositionNow(latestServerOffsetMs),
                             actorUid = activeUser.uid
                         )
                     }
@@ -600,22 +616,30 @@ fun LatteAppRoot(vm: MainViewModel) {
                                 onAddSyncedYoutubeTrack = { conv, rawUrl, playNow ->
                                     vm.addYoutubeTrackToChatSync(conv, rawUrl, playNow)
                                 },
+                                onAddSyncedAudioFileUri = { conv, uri ->
+                                    vm.addAudioFileFromUriToChatSync(context, conv, uri)
+                                },
+                                onAddSyncedDirectAudioUrl = { conv, rawUrl ->
+                                    vm.addDirectAudioUrlToChatSync(conv, rawUrl)
+                                },
                                 onJoinConversationSync = { conv, clickedTrack ->
                                     if (clickedTrack != null) {
                                         vm.repository.playTrackInSyncRoom(
                                             roomId = conv.syncRoomId,
-                                            roomLabel = "Trò chuyện • ${conv.partner.displayName}",
+                                            roomLabel = "Nghe chung • ${conv.partner.displayName}",
                                             track = clickedTrack,
                                             actor = loggedInUser,
-                                            playImmediately = true
+                                            playImmediately = true,
+                                            roomType = "CHAT_SHARED"
                                         )
                                     } else {
                                         val existingTrack = syncRooms[conv.syncRoomId]?.currentTrack
                                         vm.repository.joinSyncRoom(
                                             roomId = conv.syncRoomId,
-                                            roomLabel = "Trò chuyện • ${conv.partner.displayName}",
+                                            roomLabel = "Nghe chung • ${conv.partner.displayName}",
                                             user = loggedInUser,
-                                            initialTrack = existingTrack
+                                            initialTrack = existingTrack,
+                                            roomType = "CHAT_SHARED"
                                         )
                                     }
                                 }
