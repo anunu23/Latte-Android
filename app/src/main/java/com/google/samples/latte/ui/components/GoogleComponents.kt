@@ -53,7 +53,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QuestionMark
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalIconButton
@@ -521,6 +520,11 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
                             'onStateChange': function(event) {
                                 if (event.data === 1) {
                                     bgResumeAttempts = 0;
+                                } else if (event.data === 0 && desiredPlay) {
+                                    // Tự động phát lại bài hát từ đầu cho đến khi đổi bài khác
+                                    player.unMute();
+                                    player.seekTo(0, true);
+                                    player.playVideo();
                                 } else if (event.data === 2 && desiredPlay && bgResumeAttempts < 4) {
                                     bgResumeAttempts++;
                                     setTimeout(function() {
@@ -647,8 +651,6 @@ private fun NativeExoPlayerMusicBar(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val latestOnToggle by rememberUpdatedState(onTogglePlayPause)
-
     var loadedAudioUrl by remember { mutableStateOf("") }
     var localCurrentSecond by remember { mutableFloatStateOf(syncState.positionSeconds) }
     var totalDurationSecond by remember { mutableFloatStateOf(0f) }
@@ -665,6 +667,10 @@ private fun NativeExoPlayerMusicBar(
             .setAudioAttributes(audioAttributes, true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+            .apply {
+                // Tự động phát lại bài hiện tại cho đến khi đổi bài khác
+                repeatMode = Player.REPEAT_MODE_ONE
+            }
     }
 
     DisposableEffect(exoPlayer) {
@@ -677,11 +683,6 @@ private fun NativeExoPlayerMusicBar(
                     if (durMs > 0L && durMs != C.TIME_UNSET) {
                         totalDurationSecond = durMs / 1000f
                     }
-                } else if (playbackState == Player.STATE_ENDED) {
-                    localCurrentSecond = 0f
-                    exoPlayer.seekTo(0L)
-                    exoPlayer.pause()
-                    latestOnToggle(false, 0f)
                 }
             }
 
@@ -815,23 +816,6 @@ private fun NativeExoPlayerMusicBar(
                         imageVector = if (syncState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = "Phát / Tạm dừng",
                         modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        val target = syncState.expectedPositionNow(serverClockOffsetMs)
-                        exoPlayer.seekTo((target * 1000f).toLong())
-                        exoPlayer.playWhenReady = true
-                        onReSyncNow(localCurrentSecond)
-                    },
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = "Đồng bộ thời gian",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(17.dp)
                     )
                 }
 
@@ -978,7 +962,7 @@ private fun YouTubeWebViewMusicBar(
                             when (code) {
                                 1 -> embedErrorText = null
                                 0 -> if (latestSyncState.isPlaying) {
-                                    // Video đã kết thúc tự nhiên -> cập nhật trạng thái tạm dừng ở 0s
+                                    // Đang tự động phát lại từ 0s
                                     localCurrentSecond = 0f
                                 }
                             }
@@ -1157,22 +1141,6 @@ private fun YouTubeWebViewMusicBar(
                         imageVector = if (syncState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = "Phát / Tạm dừng",
                         modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        val target = syncState.expectedPositionNow(serverClockOffsetMs)
-                        webView.evaluateJavascript("latteSeekTo($target); latteSetPlaying(true);", null)
-                        onReSyncNow(localCurrentSecond)
-                    },
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Sync,
-                        contentDescription = "Đồng bộ thời gian",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(17.dp)
                     )
                 }
 

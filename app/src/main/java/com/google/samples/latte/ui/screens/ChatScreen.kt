@@ -435,8 +435,7 @@ private fun ChatRoomView(
                     message = msg,
                     isMe = isMe,
                     onLongPress = { reactionTargetMsgId = msg.id },
-                    onOpenVideo = { url -> activeVideoUrl = url },
-                    onJoinSyncedTrack = { onConnectSyncBar(msg.attachedTrack) }
+                    onOpenVideo = { url -> activeVideoUrl = url }
                     )
                 }
             }
@@ -982,8 +981,7 @@ private fun ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
     onLongPress: () -> Unit,
-    onOpenVideo: (String) -> Unit,
-    onJoinSyncedTrack: () -> Unit
+    onOpenVideo: (String) -> Unit
 ) {
     val bubbleShape = if (isMe) {
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
@@ -1082,13 +1080,13 @@ private fun ChatMessageBubble(
 
             MessageType.MUSIC_SYNC -> {
                 val track = message.attachedTrack
-                Card(
-                    onClick = onJoinSyncedTrack,
+                Surface(
                     shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    ),
-                    modifier = Modifier.widthIn(max = 300.dp)
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .widthIn(max = 300.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .combinedClickable(onClick = {}, onLongClick = onLongPress)
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
@@ -1109,11 +1107,6 @@ private fun ChatMessageBubble(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Chạm để phát bài này trên trình phát đồng bộ",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
