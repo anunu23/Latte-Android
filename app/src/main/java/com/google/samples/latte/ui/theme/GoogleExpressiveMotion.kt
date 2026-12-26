@@ -208,7 +208,11 @@ object GoogleWindowTransitions {
             targetOffsetX = { -dir * shift }
         ) + fadeOut(tween(motion.fadeOutMs, easing = FastOutLinearInEasing))
 
-        return (enter togetherWith exit) using SizeTransform(clip = false)
+        return ContentTransform(
+            targetContentEnter = enter,
+            initialContentExit = exit,
+            sizeTransform = SizeTransform(clip = false)
+        )
     }
 
     fun topBarTransition(drillingIn: Boolean, motion: MotionProfile): ContentTransform {
@@ -223,7 +227,11 @@ object GoogleWindowTransitions {
             targetOffsetX = { -(it * 0.05f * dir).toInt() }
         ) + fadeOut(tween(motion.fadeOutMs, easing = FastOutLinearInEasing))
 
-        return (enter togetherWith exit) using SizeTransform(clip = false)
+        return ContentTransform(
+            targetContentEnter = enter,
+            initialContentExit = exit,
+            sizeTransform = SizeTransform(clip = false)
+        )
     }
 
     fun modalStepTransition(drillingIn: Boolean, motion: MotionProfile): ContentTransform {
@@ -238,7 +246,11 @@ object GoogleWindowTransitions {
             targetOffsetX = { -(it * 0.10f * dir).toInt() }
         ) + fadeOut(tween(motion.fadeOutMs, easing = FastOutLinearInEasing))
 
-        return (enter togetherWith exit) using SizeTransform(clip = false)
+        return ContentTransform(
+            targetContentEnter = enter,
+            initialContentExit = exit,
+            sizeTransform = SizeTransform(clip = false)
+        )
     }
 
     fun authToHomeTransition(enteringHome: Boolean, motion: MotionProfile): ContentTransform {
