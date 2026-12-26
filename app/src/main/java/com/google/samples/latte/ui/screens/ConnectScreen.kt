@@ -19,7 +19,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.google.samples.latte.ui.theme.expressiveItemEntrance
+import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -126,6 +132,7 @@ fun ConnectScreen(
 
             // Hàng bộ lọc tâm trạng
             LazyRow(
+                modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -141,20 +148,28 @@ fun ConnectScreen(
             // LƯỚI 2 CỘT DỌC CÁC Ô NGHE NHẠC (2-COLUMN VERTICAL GRID)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .stretchOverscroll(),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 105.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filteredBoxes, key = { it.id }) { box ->
-                    ListeningBoxGridCard(
+                itemsIndexed(filteredBoxes, key = { _, it -> it.id }) { idx, box ->
+                    Box(
+                        modifier = Modifier
+                            .animateItem()
+                            .expressiveItemEntrance(idx)
+                    ) {
+                        ListeningBoxGridCard(
                         box = box,
                         currentUserUid = currentUser.uid,
                         onClick = {
                             onEnterBox(box)
                             openedBoxId = box.id
                         }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -394,6 +409,8 @@ private fun CreateListeningBoxSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .stretchOverscroll()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -615,7 +632,7 @@ private fun LiveListeningBoxRoomSheet(
 
             if (box.floatingEmojis.isNotEmpty()) {
                 Text(
-                    text = "Cảm xúc vừa thả: ${box.floatingEmojis.joinToString(" ")}",
+                    text = "Cảm xúc vừa thả: " + box.floatingEmojis.joinToString(" "),
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
@@ -627,7 +644,8 @@ private fun LiveListeningBoxRoomSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 130.dp),
+                        .heightIn(max = 130.dp)
+                        .stretchOverscroll(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(box.roomMessages, key = { it.id }) { m ->

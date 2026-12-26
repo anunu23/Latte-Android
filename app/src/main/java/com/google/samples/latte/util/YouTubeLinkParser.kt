@@ -12,9 +12,10 @@ import java.net.URLEncoder
 object YouTubeLinkParser {
 
     private val VIDEO_ID_PATTERNS = listOf(
-        Regex("(?:music\\.youtube\\.com|youtube\\.com)/watch\\?.*?v=([a-zA-Z0-9_-]{11})"),
+        Regex("(?:music\\.youtube\\.com|m\\.youtube\\.com|www\\.youtube\\.com|youtube\\.com)/watch\\?.*?v=([a-zA-Z0-9_-]{11})"),
         Regex("youtu\\.be/([a-zA-Z0-9_-]{11})"),
-        Regex("youtube\\.com/(?:shorts|embed|live)/([a-zA-Z0-9_-]{11})"),
+        Regex("(?:m\\.youtube\\.com|www\\.youtube\\.com|youtube\\.com)/(?:shorts|embed|live|v)/([a-zA-Z0-9_-]{11})"),
+        Regex("[?&]v=([a-zA-Z0-9_-]{11})"),
         Regex("^([a-zA-Z0-9_-]{11})$")
     )
 
@@ -37,10 +38,6 @@ object YouTubeLinkParser {
         }
     }
 
-    /**
-     * Phân tích link YouTube hoặc YouTube Music và tự động lấy Tên bài hát, Nghệ sĩ, Ảnh bìa HD
-     * thông qua giao thức YouTube oEmbed (không cần API key tốn phí).
-     */
     suspend fun resolveTrackFromUrl(
         rawUrl: String,
         addedByUid: String,
@@ -79,7 +76,6 @@ object YouTubeLinkParser {
             }
             conn.disconnect()
         } catch (_: Exception) {
-            // Fallback sang thông tin mặc định khi ngoại tuyến
         }
 
         Result.success(

@@ -25,7 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.google.samples.latte.ui.theme.expressiveItemEntrance
+import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -102,7 +108,9 @@ fun FeedScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .stretchOverscroll(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 100.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -161,15 +169,21 @@ fun FeedScreen(
                 }
             }
 
-            items(items = posts, key = { it.id }) { post ->
-                FeedPostCard(
+            itemsIndexed(items = posts, key = { _, it -> it.id }) { idx, post ->
+                Box(
+                    modifier = Modifier
+                        .animateItem()
+                        .expressiveItemEntrance(idx)
+                ) {
+                    FeedPostCard(
                     post = post,
                     isLiked = currentUser.uid in post.likedByUids,
                     onLikeClick = { onToggleLike(post.id) },
                     onCommentClick = { activeCommentPostId = post.id },
                     onShareClick = { activeSharePost = post },
                     onPlayTrack = onPlayAttachedTrack
-                )
+                    )
+                }
             }
         }
 
@@ -227,7 +241,10 @@ fun FeedScreen(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                LazyRow(
+                    modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                     items(conversations) { conv ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -349,7 +366,10 @@ private fun FeedPostCard(
                             .clip(RoundedCornerShape(20.dp))
                     )
                 } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(
+                        modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         items(post.imageUrls) { imgUrl ->
                             AsyncImage(
                                 model = imgUrl,
@@ -504,6 +524,8 @@ private fun CreatePostModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .stretchOverscroll()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -578,7 +600,10 @@ private fun CreatePostModalSheet(
             }
 
             if (selectedImages.isNotEmpty()) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     items(selectedImages) { uriStr ->
                         Box(modifier = Modifier.size(100.dp)) {
                             AsyncImage(
@@ -650,7 +675,8 @@ private fun CommentsModalSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp),
+                        .heightIn(max = 320.dp)
+                        .stretchOverscroll(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(post.comments, key = { it.id }) { comment ->

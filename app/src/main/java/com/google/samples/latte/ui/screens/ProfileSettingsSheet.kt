@@ -7,11 +7,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -20,6 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.UserAvatar
+import com.google.samples.latte.ui.theme.stretchOverscroll
+import com.google.samples.latte.util.RefreshRateInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,6 +43,8 @@ fun ProfileSettingsSheet(
     user: UserProfile,
     useDynamicColor: Boolean,
     darkThemeOverride: Boolean?,
+    refreshRateInfo: RefreshRateInfo,
+    onToggleAutoHighHz: (Boolean) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onChangeDarkTheme: (Boolean?) -> Unit,
     onSignOut: () -> Unit,
@@ -48,13 +57,15 @@ fun ProfileSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .stretchOverscroll()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 UserAvatar(user = user, size = 60.dp, showOnlineBadge = true)
                 Spacer(modifier = Modifier.width(14.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = user.displayName,
                         style = MaterialTheme.typography.titleLarge,
@@ -66,16 +77,69 @@ fun ProfileSettingsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "${refreshRateInfo.activeHzRounded} Hz",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
 
             HorizontalDivider()
+
+            // TÍNH NĂNG MỚI: Nhận diện & Áp dụng Tần số quét màn hình tự động
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Tự động tối ưu tần số quét (${refreshRateInfo.maxHzRounded}Hz)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val supportedStr = refreshRateInfo.supportedHzList.joinToString(" / ") { "${it}Hz" }
+                        Text(
+                            text = "Đang chạy: ${refreshRateInfo.activeHzRounded}Hz • Hỗ trợ: $supportedStr",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = refreshRateInfo.autoHighRateEnabled,
+                    onCheckedChange = onToggleAutoHighHz
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.Rounded.Palette, contentDescription = null)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
@@ -87,6 +151,7 @@ fun ProfileSettingsSheet(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Switch(checked = useDynamicColor, onCheckedChange = onToggleDynamicColor)
             }
 

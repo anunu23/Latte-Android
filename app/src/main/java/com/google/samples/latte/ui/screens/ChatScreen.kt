@@ -12,7 +12,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,9 +19,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,15 +35,17 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.google.samples.latte.ui.theme.GoogleWindowTransitions
+import com.google.samples.latte.ui.theme.expressiveItemEntrance
+import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.GifBox
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -57,7 +62,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -75,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,6 +105,9 @@ fun ChatScreen(
     messagesByConv: Map<String, List<ChatMessage>>,
     syncRooms: Map<String, SyncPlaybackState>,
     activeConversationId: String?,
+    activeSyncRoomId: String? = null,
+    openMusicSheetExternalTrigger: Boolean = false,
+    onConsumedMusicSheetTrigger: () -> Unit = {},
     isResolvingLink: Boolean,
     onSelectConversation: (ChatConversation?) -> Unit,
     onSendMessage: (
@@ -113,20 +121,14 @@ fun ChatScreen(
     ) -> Unit,
     onToggleReaction: (convId: String, msgId: String, emoji: String) -> Unit,
     onAddSyncedYoutubeTrack: (conv: ChatConversation, rawUrl: String, playNow: Boolean) -> Unit,
-    onJoinConversationSync: (ChatConversation) -> Unit
+    onJoinConversationSync: (ChatConversation, MusicTrack?) -> Unit
 ) {
     val selectedConv = conversations.find { it.id == activeConversationId }
 
     AnimatedContent(
         targetState = selectedConv,
         transitionSpec = {
-            if (targetState != null) {
-                (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
-                    (slideOutHorizontally { -it / 4 } + fadeOut())
-            } else {
-                (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
-                    (slideOutHorizontally { it / 3 } + fadeOut())
-            }
+            GoogleWindowTransitions.sharedAxisZ(drillingIn = targetState != null)
         },
         label = "chat_navigation"
     ) { targetConv ->
@@ -142,6 +144,9 @@ fun ChatScreen(
                 conversation = targetConv,
                 messages = messagesByConv[targetConv.id].orEmpty(),
                 roomSyncState = syncRooms[targetConv.syncRoomId],
+                isPlayerAlreadyShowingRoom = activeSyncRoomId == targetConv.syncRoomId,
+                openMusicSheetExternalTrigger = openMusicSheetExternalTrigger,
+                onConsumedMusicSheetTrigger = onConsumedMusicSheetTrigger,
                 isResolvingLink = isResolvingLink,
                 onBack = { onSelectConversation(null) },
                 onSendMessage = { type, text, mediaUrl, sEmoji, sLabel, track ->
@@ -153,7 +158,9 @@ fun ChatScreen(
                 onAddYoutubeMusic = { url, playNow ->
                     onAddSyncedYoutubeTrack(targetConv, url, playNow)
                 },
-                onConnectSyncBar = { onJoinConversationSync(targetConv) }
+                onConnectSyncBar = { clickedTrack ->
+                    onJoinConversationSync(targetConv, clickedTrack)
+                }
             )
         }
     }
@@ -179,7 +186,6 @@ private fun ConversationListView(
             .fillMaxSize()
             .padding(horizontal = 14.dp)
     ) {
-        // Thanh tìm kiếm dạng viên thuốc chuẩn Google Messages
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -193,12 +199,18 @@ private fun ConversationListView(
         )
 
         LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .stretchOverscroll(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 90.dp)
         ) {
-            items(filtered, key = { it.id }) { conv ->
+            itemsIndexed(filtered, key = { _, it -> it.id }) { idx, conv ->
                 val activeRoom = syncRooms[conv.syncRoomId]
                 Card(
+                    modifier = Modifier
+                        .animateItem()
+                        .expressiveItemEntrance(idx),
                     onClick = { onOpenConversation(conv) },
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
@@ -288,6 +300,9 @@ private fun ChatRoomView(
     conversation: ChatConversation,
     messages: List<ChatMessage>,
     roomSyncState: SyncPlaybackState?,
+    isPlayerAlreadyShowingRoom: Boolean,
+    openMusicSheetExternalTrigger: Boolean,
+    onConsumedMusicSheetTrigger: () -> Unit,
     isResolvingLink: Boolean,
     onBack: () -> Unit,
     onSendMessage: (
@@ -300,7 +315,7 @@ private fun ChatRoomView(
     ) -> Unit,
     onToggleReaction: (msgId: String, emoji: String) -> Unit,
     onAddYoutubeMusic: (url: String, playNow: Boolean) -> Unit,
-    onConnectSyncBar: () -> Unit
+    onConnectSyncBar: (MusicTrack?) -> Unit
 ) {
     BackHandler(onBack = onBack)
 
@@ -311,9 +326,18 @@ private fun ChatRoomView(
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
     var reactionTargetMsgId by remember { mutableStateOf<String?>(null) }
 
-    val listState = rememberLazyListState()
+    LaunchedEffect(openMusicSheetExternalTrigger) {
+        if (openMusicSheetExternalTrigger) {
+            showMusicSyncSheet = true
+            onConsumedMusicSheetTrigger()
+        }
+    }
 
-    LaunchedEffect(messages.size) {
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+
+    LaunchedEffect(messages.size, imeBottomPx > 0) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
@@ -322,123 +346,78 @@ private fun ChatRoomView(
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        uri?.let {
-            onSendMessage(MessageType.IMAGE, "", it.toString(), "", "", null)
-        }
+        uri?.let { onSendMessage(MessageType.IMAGE, "", it.toString(), "", "", null) }
     }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        uri?.let {
-            onSendMessage(MessageType.VIDEO, "Video chia sẻ", it.toString(), "", "", null)
-        }
+        uri?.let { onSendMessage(MessageType.VIDEO, "Video chia sẻ", it.toString(), "", "", null) }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Thanh tiêu đề phòng trò chuyện + Nút Nghe Nhạc Chung Đồng Bộ
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 2.dp
-        ) {
-            Column {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        if (roomSyncState?.currentTrack != null && !isPlayerAlreadyShowingRoom) {
+            Surface(
+                onClick = { onConnectSyncBar(null) },
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
-                    }
-                    UserAvatar(user = conversation.partner, size = 40.dp, showOnlineBadge = true)
+                    GoogleEqualizerBars(isPlaying = roomSyncState.isPlaying)
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = conversation.partner.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Phòng đang có nhạc • ${roomSyncState.currentTrack.title}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (conversation.partner.isOnline) "Đang hoạt động" else "Ngoại tuyến",
+                            text = "Chạm để bật trình phát đồng bộ phía trên",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
                     }
-                    FilledTonalButton(
-                        onClick = { showMusicSyncSheet = true },
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Headphones,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Nghe chung")
-                    }
-                }
-
-                // Bảng hiển thị trạng thái Đồng Bộ Nhạc Thời Gian Thực ngay trong cuộc trò chuyện
-                if (roomSyncState?.currentTrack != null) {
-                    Surface(
-                        onClick = onConnectSyncBar,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            GoogleEqualizerBars(isPlaying = roomSyncState.isPlaying)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Đang nghe chung đồng bộ • ${roomSyncState.currentTrack.title}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Chạm để mở trình phát đồng bộ (${roomSyncState.queue.size} bài trong hàng chờ)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                )
-                            }
-                            MusicSourceBadge(roomSyncState.currentTrack.sourceType)
-                        }
-                    }
+                    MusicSourceBadge(roomSyncState.currentTrack.sourceType)
                 }
             }
         }
 
-        // Danh sách tin nhắn
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .stretchOverscroll(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(messages, key = { it.id }) { msg ->
                 val isMe = msg.sender.uid == currentUser.uid
-                ChatMessageBubble(
+                Box(modifier = Modifier.animateItem()) {
+                    ChatMessageBubble(
                     message = msg,
                     isMe = isMe,
                     onLongPress = { reactionTargetMsgId = msg.id },
                     onOpenVideo = { url -> activeVideoUrl = url },
-                    onJoinSyncedTrack = { onConnectSyncBar() }
-                )
+                    onJoinSyncedTrack = { onConnectSyncBar(msg.attachedTrack) }
+                    )
+                }
             }
         }
 
-        // Thanh công cụ Đa Phương Tiện: Ảnh, Video, Sticker, GIF, Nhạc YT
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 3.dp
@@ -508,7 +487,6 @@ private fun ChatRoomView(
         }
     }
 
-    // Hộp thoại thả cảm xúc nhanh khi nhấn giữ tin nhắn
     reactionTargetMsgId?.let { targetId ->
         ModalBottomSheet(onDismissRequest = { reactionTargetMsgId = null }) {
             Row(
@@ -536,7 +514,6 @@ private fun ChatRoomView(
         }
     }
 
-    // BottomSheet Gửi Sticker Biểu Cảm
     if (showStickerSheet) {
         ModalBottomSheet(onDismissRequest = { showStickerSheet = false }) {
             Column(modifier = Modifier.padding(18.dp)) {
@@ -546,19 +523,12 @@ private fun ChatRoomView(
                     columns = GridCells.Fixed(4),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.height(230.dp)
+                    modifier = Modifier.height(230.dp).stretchOverscroll()
                 ) {
                     items(MediaCatalog.googleExpressiveStickers) { sticker ->
                         Surface(
                             onClick = {
-                                onSendMessage(
-                                    MessageType.STICKER,
-                                    "",
-                                    "",
-                                    sticker.emoji,
-                                    sticker.label,
-                                    null
-                                )
+                                onSendMessage(MessageType.STICKER, "", "", sticker.emoji, sticker.label, null)
                                 showStickerSheet = false
                             },
                             shape = RoundedCornerShape(20.dp),
@@ -584,7 +554,6 @@ private fun ChatRoomView(
         }
     }
 
-    // BottomSheet Chọn & Gửi Ảnh Động GIF + Gửi mẫu Video nhanh
     if (showGifSheet) {
         var gifSearch by remember { mutableStateOf("") }
         var customGifUrl by remember { mutableStateOf("") }
@@ -606,14 +575,7 @@ private fun ChatRoomView(
                     Text("Kho ảnh GIF động", style = MaterialTheme.typography.titleLarge)
                     TextButton(
                         onClick = {
-                            onSendMessage(
-                                MessageType.VIDEO,
-                                "Video âm nhạc mẫu HD",
-                                MediaCatalog.sampleVideoUrl,
-                                "",
-                                "",
-                                null
-                            )
+                            onSendMessage(MessageType.VIDEO, "Video âm nhạc mẫu HD", MediaCatalog.sampleVideoUrl, "", "", null)
                             showGifSheet = false
                         }
                     ) {
@@ -634,7 +596,7 @@ private fun ChatRoomView(
                     columns = GridCells.Fixed(2),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.height(260.dp)
+                    modifier = Modifier.height(260.dp).stretchOverscroll()
                 ) {
                     items(gifs) { gif ->
                         Card(
@@ -694,7 +656,6 @@ private fun ChatRoomView(
         }
     }
 
-    // BottomSheet Nghe Nhạc Chung Đồng Bộ Thời Gian (Thêm từ link YouTube & YouTube Music)
     if (showMusicSyncSheet) {
         var ytUrl by remember { mutableStateOf("") }
         ModalBottomSheet(onDismissRequest = { showMusicSyncSheet = false }) {
@@ -705,19 +666,12 @@ private fun ChatRoomView(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Rounded.QueueMusic,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Nghe nhạc chung đồng bộ thời gian",
-                        style = MaterialTheme.typography.titleLarge
-                    )
+                    Text(text = "Nghe nhạc chung đồng bộ thời gian", style = MaterialTheme.typography.titleLarge)
                 }
                 Text(
-                    text = "Dán link từ YouTube hoặc YouTube Music. Cả bạn và ${conversation.partner.displayName} sẽ nghe khớp từng giây (tự động bù độ trễ mạng).",
+                    text = "Dán link từ YouTube hoặc YouTube Music. Cả bạn và ${conversation.partner.displayName} sẽ nghe khớp từng giây.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -733,7 +687,6 @@ private fun ChatRoomView(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Gợi ý link nhanh để test tức thì
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AssistChip(
                         onClick = { ytUrl = "https://music.youtube.com/watch?v=jfKfPfyJRdk" },
@@ -781,12 +734,8 @@ private fun ChatRoomView(
         }
     }
 
-    // Trình phát Video tin nhắn bằng ExoPlayer
     activeVideoUrl?.let { url ->
-        VideoPlayerDialog(
-            videoUrl = url,
-            onDismiss = { activeVideoUrl = null }
-        )
+        VideoPlayerDialog(videoUrl = url, onDismiss = { activeVideoUrl = null })
     }
 }
 
@@ -814,20 +763,14 @@ private fun ChatMessageBubble(
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    modifier = Modifier.combinedClickable(
-                        onClick = {},
-                        onLongClick = onLongPress
-                    )
+                    modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress)
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(text = message.stickerEmoji, fontSize = 44.sp)
-                        Text(
-                            text = message.stickerLabel,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Text(text = message.stickerLabel, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -844,17 +787,13 @@ private fun ChatMessageBubble(
                             model = message.mediaUrl,
                             contentDescription = message.text,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(190.dp)
+                            modifier = Modifier.fillMaxWidth().height(190.dp)
                         )
                         if (message.type == MessageType.GIF) {
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = Color.Black.copy(alpha = 0.6f),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp)
+                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                             ) {
                                 Text(
                                     text = "GIF",
@@ -879,10 +818,7 @@ private fun ChatMessageBubble(
                         )
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(170.dp)
-                            .background(Color(0xFF1A1C1E)),
+                        modifier = Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF1A1C1E)),
                         contentAlignment = Alignment.Center
                     ) {
                         AsyncImage(
@@ -926,9 +862,7 @@ private fun ChatMessageBubble(
                                 model = track.thumbnailUrl,
                                 contentDescription = track.title,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                         }
@@ -942,7 +876,7 @@ private fun ChatMessageBubble(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Chạm để đồng bộ thời gian nghe",
+                                text = "Chạm để phát bài này trên trình phát đồng bộ",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -969,7 +903,6 @@ private fun ChatMessageBubble(
             }
         }
 
-        // Hiển thị biểu cảm đã thả trên tin nhắn
         if (message.reactions.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(50),

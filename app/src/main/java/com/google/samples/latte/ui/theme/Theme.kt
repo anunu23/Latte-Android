@@ -3,6 +3,9 @@ package com.google.samples.latte.ui.theme
 import android.os.Build
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.OverscrollConfiguration
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -11,6 +14,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -127,6 +131,7 @@ object GoogleMotion {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LatteTheme(
     darkThemeOverride: Boolean? = null,
@@ -146,7 +151,12 @@ fun LatteTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = GoogleTypography,
-        content = content
-    )
+        typography = GoogleTypography
+    ) {
+        CompositionLocalProvider(
+            LocalOverscrollConfiguration provides OverscrollConfiguration()
+        ) {
+            content()
+        }
+    }
 }

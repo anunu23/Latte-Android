@@ -1,6 +1,14 @@
 package com.google.samples.latte.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import com.google.samples.latte.ui.theme.expressiveItemEntrance
+import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -102,6 +110,7 @@ fun AuthScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .stretchOverscroll()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 28.dp, vertical = 48.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -150,7 +159,9 @@ fun AuthScreen(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .expressiveItemEntrance(1)
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -169,7 +180,8 @@ fun AuthScreen(
                 onClick = { onGoogleSignInClick(context) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp),
+                    .height(56.dp)
+                    .expressiveItemEntrance(2),
                 shape = RoundedCornerShape(50),
                 elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
             ) {
@@ -206,7 +218,16 @@ fun AuthScreen(
                 Text("Chế độ trải nghiệm nhanh Gmail (không cần chờ Firebase Key)")
             }
 
-            AnimatedVisibility(visible = showDemoForm) {
+            AnimatedVisibility(
+                visible = showDemoForm,
+                enter = expandVertically(
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()

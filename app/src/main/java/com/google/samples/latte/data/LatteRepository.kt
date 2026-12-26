@@ -477,7 +477,7 @@ class LatteRepository(context: Context) {
             MessageType.IMAGE -> "📷 Đã gửi một hình ảnh"
             MessageType.VIDEO -> "🎬 Đã gửi một video"
             MessageType.STICKER -> "$stickerEmoji Nhãn dán: $stickerLabel"
-            MessageType.GIF -> "GIF • ${text.ifBlank { "Ảnh động" }}"
+            MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
             MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
         }
         _conversations.update { list ->

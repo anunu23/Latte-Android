@@ -1,22 +1,39 @@
 package com.google.samples.latte
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.GridView
@@ -28,13 +45,16 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -46,6 +66,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +80,9 @@ import com.google.samples.latte.ui.screens.ChatScreen
 import com.google.samples.latte.ui.screens.ConnectScreen
 import com.google.samples.latte.ui.screens.FeedScreen
 import com.google.samples.latte.ui.screens.ProfileSettingsSheet
+import com.google.samples.latte.ui.theme.GoogleWindowTransitions
 import com.google.samples.latte.ui.theme.LatteTheme
+import com.google.samples.latte.util.DisplayRefreshRateManager
 import com.google.samples.latte.viewmodel.MainViewModel
 
 enum class MainTab(
@@ -76,6 +99,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Tự động nhận diện tần số quét tối đa của tấm nền (60/90/120/144Hz) và áp dụng ngay cho Window của app
+        DisplayRefreshRateManager.attachAndApply(this)
+
         setContent {
             val vm: MainViewModel = viewModel()
             val dynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
@@ -89,12 +115,37 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // Đảm bảo giữ nguyên tần số quét cao sau khi người dùng quay lại ứng dụng từ đa nhiệm
+        DisplayRefreshRateManager.applyOptimalRefreshRate(
+            this,
+            DisplayRefreshRateManager.state.value.autoHighRateEnabled
+        )
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            DisplayRefreshRateManager.applyOptimalRefreshRate(
+                this,
+                DisplayRefreshRateManager.state.value.autoHighRateEnabled
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        DisplayRefreshRateManager.detach(this)
+        super.onDestroy()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LatteAppRoot(vm: MainViewModel) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val currentUser by vm.currentUser.collectAsStateWithLifecycle()
     val posts by vm.posts.collectAsStateWithLifecycle()
     val conversations by vm.conversations.collectAsStateWithLifecycle()
@@ -107,6 +158,7 @@ fun LatteAppRoot(vm: MainViewModel) {
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
     val useDynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
     val darkOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
+    val refreshRateInfo by vm.refreshRateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -117,256 +169,425 @@ fun LatteAppRoot(vm: MainViewModel) {
         }
     }
 
-    val loggedInUser = currentUser
-    if (loggedInUser == null) {
-        Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { innerPadding ->
-            Box(modifier = Modifier.padding(innerPadding)) {
-                AuthScreen(
-                    onGoogleSignInClick = { activityCtx -> vm.signInWithGoogle(activityCtx) },
-                    onDemoGmailSignIn = { name, email -> vm.signInDemoGmail(name, email) }
-                )
-            }
-        }
-        return
-    }
-
-    var currentTab by rememberSaveable { mutableStateOf(MainTab.FEED) }
-    var activeChatConvId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showProfileSheet by remember { mutableStateOf(false) }
-
-    val totalUnreadChats = remember(conversations) { conversations.sumOf { it.unreadCount } }
-
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            // Ẩn TopBar tổng khi đang ở sâu trong phòng chat chi tiết để ưu tiên diện tích nhắn tin
-            if (!(currentTab == MainTab.CHAT && activeChatConvId != null)) {
-                CenterAlignedTopAppBar(
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    navigationIcon = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Headphones,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Latte",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    },
-                    title = {
-                        Text(
-                            text = currentTab.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
-                    actions = {
-                        UserAvatar(
-                            user = loggedInUser,
-                            size = 36.dp,
-                            showOnlineBadge = true,
-                            modifier = Modifier
-                                .padding(end = 14.dp)
-                                .clickable { showProfileSheet = true }
-                        )
-                    }
-                )
-            }
+    AnimatedContent(
+        targetState = currentUser,
+        contentKey = { it != null },
+        transitionSpec = {
+            GoogleWindowTransitions.authToHomeTransition(enteringHome = targetState != null)
         },
-        bottomBar = {
-            Column {
-                // Thanh Mini-Player Đồng Bộ Nhạc Thời Gian Thực nổi xuyên suốt 3 tab
-                activeSyncState?.let { syncState ->
-                    GlobalSyncedMusicBar(
-                        syncState = syncState,
-                        currentUserUid = loggedInUser.uid,
-                        serverClockOffsetMs = serverOffsetMs,
-                        onTogglePlayPause = { nextPlay, currentSec ->
-                            vm.repository.updateSyncPlayback(
-                                roomId = syncState.roomId,
-                                isPlaying = nextPlay,
-                                positionSeconds = currentSec,
-                                actorUid = loggedInUser.uid
-                            )
-                        },
-                        onSkipNext = {
-                            vm.repository.skipToNextInQueue(syncState.roomId, loggedInUser.uid)
-                        },
-                        onReSyncNow = { sec ->
-                            vm.repository.updateSyncPlayback(
-                                roomId = syncState.roomId,
-                                isPlaying = syncState.isPlaying,
-                                positionSeconds = sec,
-                                actorUid = loggedInUser.uid
-                            )
-                            vm.showMessage("Đã đồng bộ lại thời gian phát cho cả phòng!")
-                        },
-                        onCloseRoom = {
-                            vm.repository.leaveActiveSyncRoom(loggedInUser.uid)
-                        }
+        label = "auth_to_home_window"
+    ) { loggedInUser ->
+        if (loggedInUser == null) {
+            Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                        .imePadding()
+                ) {
+                    AuthScreen(
+                        onGoogleSignInClick = { activityCtx -> vm.signInWithGoogle(activityCtx) },
+                        onDemoGmailSignIn = { name, email -> vm.signInDemoGmail(name, email) }
                     )
                 }
+            }
+        } else {
+            var currentTab by rememberSaveable { mutableStateOf(MainTab.FEED) }
+            var activeChatConvId by rememberSaveable { mutableStateOf<String?>(null) }
+            var showProfileSheet by remember { mutableStateOf(false) }
+            var openChatMusicSheetTrigger by remember { mutableStateOf(false) }
 
-                // Thanh Điều Hướng Material 3 chuẩn Google Apps
-                NavigationBar {
-                    MainTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                currentTab = tab
-                                if (tab != MainTab.CHAT) activeChatConvId = null
-                            },
-                            icon = {
-                                if (tab == MainTab.CHAT && totalUnreadChats > 0) {
-                                    BadgedBox(
-                                        badge = { Badge { Text(totalUnreadChats.toString()) } }
+            val activeChatConv = remember(conversations, activeChatConvId) {
+                conversations.find { it.id == activeChatConvId }
+            }
+            val inDetailChatRoom = currentTab == MainTab.CHAT && activeChatConv != null
+            val totalUnreadChats = remember(conversations) { conversations.sumOf { it.unreadCount } }
+
+            LaunchedEffect(inDetailChatRoom, activeChatConv?.id) {
+                val conv = activeChatConv
+                if (inDetailChatRoom && conv != null && activeSyncState == null) {
+                    val room = syncRooms[conv.syncRoomId]
+                    if (room?.currentTrack != null) {
+                        vm.repository.joinSyncRoom(
+                            roomId = conv.syncRoomId,
+                            roomLabel = "Trò chuyện • ${conv.partner.displayName}",
+                            user = loggedInUser,
+                            initialTrack = room.currentTrack
+                        )
+                    }
+                }
+            }
+
+            Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    Surface(
+                        color = if (inDetailChatRoom)
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        else
+                            MaterialTheme.colorScheme.surface,
+                        tonalElevation = if (inDetailChatRoom) 2.dp else 0.dp
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AnimatedContent(
+                                targetState = if (inDetailChatRoom) activeChatConv else null,
+                                transitionSpec = {
+                                    GoogleWindowTransitions.sharedAxisZ(drillingIn = targetState != null)
+                                },
+                                label = "topbar_window_transition"
+                            ) { detailConv ->
+                                if (detailConv != null) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .statusBarsPadding()
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.title
-                                        )
+                                        IconButton(onClick = { activeChatConvId = null }) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
+                                        }
+                                        UserAvatar(user = detailConv.partner, size = 40.dp, showOnlineBadge = true)
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = detailConv.partner.displayName,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = if (detailConv.partner.isOnline) "Đang hoạt động" else "Ngoại tuyến",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { openChatMusicSheetTrigger = true },
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Nghe chung")
+                                        }
                                     }
                                 } else {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.title
+                                    CenterAlignedTopAppBar(
+                                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                            containerColor = MaterialTheme.colorScheme.surface
+                                        ),
+                                        navigationIcon = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(start = 14.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Headphones,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Latte",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        },
+                                        title = {
+                                            AnimatedContent(
+                                                targetState = currentTab,
+                                                transitionSpec = {
+                                                    GoogleWindowTransitions.sharedAxisX(
+                                                        forward = targetState.ordinal >= initialState.ordinal
+                                                    )
+                                                },
+                                                label = "tab_title_anim"
+                                            ) { tab ->
+                                                Text(
+                                                    text = tab.title,
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        },
+                                        actions = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(end = 14.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                                    modifier = Modifier
+                                                        .padding(end = 8.dp)
+                                                        .clickable { showProfileSheet = true }
+                                                ) {
+                                                    Text(
+                                                        text = "${refreshRateInfo.activeHzRounded}Hz",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                                UserAvatar(
+                                                    user = loggedInUser,
+                                                    size = 36.dp,
+                                                    showOnlineBadge = true,
+                                                    modifier = Modifier.clickable { showProfileSheet = true }
+                                                )
+                                            }
+                                        }
                                     )
                                 }
-                            },
-                            label = { Text(tab.title) }
-                        )
+                            }
+
+                            AnimatedVisibility(
+                                visible = activeSyncState != null,
+                                enter = GoogleWindowTransitions.topPlayerEnter(),
+                                exit = GoogleWindowTransitions.topPlayerExit()
+                            ) {
+                                activeSyncState?.let { syncState ->
+                                    GlobalSyncedMusicBar(
+                                        syncState = syncState,
+                                        currentUserUid = loggedInUser.uid,
+                                        serverClockOffsetMs = serverOffsetMs,
+                                        onTogglePlayPause = { nextPlay, currentSec ->
+                                            vm.repository.updateSyncPlayback(
+                                                roomId = syncState.roomId,
+                                                isPlaying = nextPlay,
+                                                positionSeconds = currentSec,
+                                                actorUid = loggedInUser.uid
+                                            )
+                                        },
+                                        onSkipNext = {
+                                            vm.repository.skipToNextInQueue(syncState.roomId, loggedInUser.uid)
+                                        },
+                                        onReSyncNow = { sec ->
+                                            vm.repository.updateSyncPlayback(
+                                                roomId = syncState.roomId,
+                                                isPlaying = syncState.isPlaying,
+                                                positionSeconds = sec,
+                                                actorUid = loggedInUser.uid
+                                            )
+                                            vm.showMessage("Đã đồng bộ lại thời gian phát cho cả phòng!")
+                                        },
+                                        onCloseRoom = {
+                                            vm.repository.leaveActiveSyncRoom(loggedInUser.uid)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                bottomBar = {
+                    AnimatedVisibility(
+                        visible = !inDetailChatRoom,
+                        enter = slideInVertically(
+                            initialOffsetY = { it },
+                            animationSpec = spring(
+                                dampingRatio = 0.82f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                        exit = slideOutVertically(targetOffsetY = { it }) + shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+                    ) {
+                        NavigationBar {
+                            MainTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                val iconScale by animateFloatAsState(
+                                    targetValue = if (selected) 1.14f else 1.0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "nav_icon_bounce"
+                                )
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        currentTab = tab
+                                        if (tab != MainTab.CHAT) activeChatConvId = null
+                                    },
+                                    icon = {
+                                        Box(
+                                            modifier = Modifier.graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                        ) {
+                                            if (tab == MainTab.CHAT && totalUnreadChats > 0) {
+                                                BadgedBox(badge = { Badge { Text(totalUnreadChats.toString()) } }) {
+                                                    Icon(
+                                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                        contentDescription = tab.title
+                                                    )
+                                                }
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = tab.title
+                                                )
+                                            }
+                                        }
+                                    },
+                                    label = { Text(tab.title) }
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                ) {
+                    AnimatedContent(
+                        targetState = currentTab,
+                        transitionSpec = {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            GoogleWindowTransitions.sharedAxisX(forward = forward)
+                        },
+                        label = "main_tab_shared_axis_x"
+                    ) { targetTab ->
+                        when (targetTab) {
+                            MainTab.FEED -> FeedScreen(
+                                currentUser = loggedInUser,
+                                posts = posts,
+                                conversations = conversations,
+                                isResolvingLink = isResolvingLink,
+                                onCreatePost = { text, imgs, yt -> vm.publishPost(text, imgs, yt) },
+                                onToggleLike = { postId -> vm.toggleLike(postId) },
+                                onAddComment = { postId, text -> vm.commentOnPost(postId, text) },
+                                onShareToChat = { postId, conv, summary, track ->
+                                    vm.sharePostToChat(postId, conv, summary, track)
+                                },
+                                onIncrementExternalShare = { postId ->
+                                    vm.repository.incrementShareCount(postId)
+                                },
+                                onPlayAttachedTrack = { track ->
+                                    vm.playTrackQuickly(track, "Bảng tin • ${track.artist}")
+                                }
+                            )
+
+                            MainTab.CHAT -> ChatScreen(
+                                currentUser = loggedInUser,
+                                conversations = conversations,
+                                messagesByConv = messagesByConv,
+                                syncRooms = syncRooms,
+                                activeConversationId = activeChatConvId,
+                                activeSyncRoomId = activeSyncState?.roomId,
+                                openMusicSheetExternalTrigger = openChatMusicSheetTrigger,
+                                onConsumedMusicSheetTrigger = { openChatMusicSheetTrigger = false },
+                                isResolvingLink = isResolvingLink,
+                                onSelectConversation = { conv ->
+                                    activeChatConvId = conv?.id
+                                    conv?.let { vm.repository.markConversationRead(it.id) }
+                                },
+                                onSendMessage = { convId, type, text, mediaUrl, sEmoji, sLabel, track ->
+                                    vm.repository.sendMessage(
+                                        conversationId = convId,
+                                        sender = loggedInUser,
+                                        type = type,
+                                        text = text,
+                                        mediaUrl = mediaUrl,
+                                        stickerEmoji = sEmoji,
+                                        stickerLabel = sLabel,
+                                        attachedTrack = track
+                                    )
+                                },
+                                onToggleReaction = { convId, msgId, emoji ->
+                                    vm.repository.toggleMessageReaction(convId, msgId, loggedInUser.uid, emoji)
+                                },
+                                onAddSyncedYoutubeTrack = { conv, rawUrl, playNow ->
+                                    vm.addYoutubeTrackToChatSync(conv, rawUrl, playNow)
+                                },
+                                onJoinConversationSync = { conv, clickedTrack ->
+                                    if (clickedTrack != null) {
+                                        vm.repository.playTrackInSyncRoom(
+                                            roomId = conv.syncRoomId,
+                                            roomLabel = "Trò chuyện • ${conv.partner.displayName}",
+                                            track = clickedTrack,
+                                            actor = loggedInUser,
+                                            playImmediately = true
+                                        )
+                                    } else {
+                                        val existingTrack = syncRooms[conv.syncRoomId]?.currentTrack
+                                        vm.repository.joinSyncRoom(
+                                            roomId = conv.syncRoomId,
+                                            roomLabel = "Trò chuyện • ${conv.partner.displayName}",
+                                            user = loggedInUser,
+                                            initialTrack = existingTrack
+                                        )
+                                    }
+                                }
+                            )
+
+                            MainTab.CONNECT -> ConnectScreen(
+                                currentUser = loggedInUser,
+                                listeningBoxes = listeningBoxes,
+                                isResolvingLink = isResolvingLink,
+                                onCreateBox = { url, vibe, note, onCreated ->
+                                    vm.createNewListeningBox(url, vibe, note, onCreated)
+                                },
+                                onEnterBox = { box ->
+                                    vm.repository.enterListeningBox(box.id, loggedInUser)
+                                },
+                                onLeaveBox = { box ->
+                                    vm.repository.leaveListeningBox(box.id, loggedInUser.uid)
+                                },
+                                onSendBoxEmoji = { boxId, emoji ->
+                                    vm.repository.sendBoxReaction(boxId, emoji)
+                                },
+                                onSendBoxMessage = { boxId, text ->
+                                    vm.repository.sendBoxQuickMessage(boxId, loggedInUser, text)
+                                },
+                                onChangeBoxTrack = { boxId, newUrl ->
+                                    vm.updateTrackInsideBox(boxId, newUrl)
+                                },
+                                onStartDirectChatWithStranger = { partner ->
+                                    val conv = vm.repository.startOrOpenDirectChat(partner)
+                                    currentTab = MainTab.CHAT
+                                    activeChatConvId = conv.id
+                                }
+                            )
+                        }
                     }
                 }
             }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            AnimatedContent(
-                targetState = currentTab,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "main_tab_switch"
-            ) { targetTab ->
-                when (targetTab) {
-                    MainTab.FEED -> FeedScreen(
-                        currentUser = loggedInUser,
-                        posts = posts,
-                        conversations = conversations,
-                        isResolvingLink = isResolvingLink,
-                        onCreatePost = { text, imgs, yt -> vm.publishPost(text, imgs, yt) },
-                        onToggleLike = { postId -> vm.toggleLike(postId) },
-                        onAddComment = { postId, text -> vm.commentOnPost(postId, text) },
-                        onShareToChat = { postId, conv, summary, track ->
-                            vm.sharePostToChat(postId, conv, summary, track)
-                        },
-                        onIncrementExternalShare = { postId ->
-                            vm.repository.incrementShareCount(postId)
-                        },
-                        onPlayAttachedTrack = { track ->
-                            vm.playTrackQuickly(track, "Bảng tin • ${track.artist}")
-                        }
-                    )
 
-                    MainTab.CHAT -> ChatScreen(
-                        currentUser = loggedInUser,
-                        conversations = conversations,
-                        messagesByConv = messagesByConv,
-                        syncRooms = syncRooms,
-                        activeConversationId = activeChatConvId,
-                        isResolvingLink = isResolvingLink,
-                        onSelectConversation = { conv ->
-                            activeChatConvId = conv?.id
-                            conv?.let { vm.repository.markConversationRead(it.id) }
-                        },
-                        onSendMessage = { convId, type, text, mediaUrl, sEmoji, sLabel, track ->
-                            vm.repository.sendMessage(
-                                conversationId = convId,
-                                sender = loggedInUser,
-                                type = type,
-                                text = text,
-                                mediaUrl = mediaUrl,
-                                stickerEmoji = sEmoji,
-                                stickerLabel = sLabel,
-                                attachedTrack = track
-                            )
-                        },
-                        onToggleReaction = { convId, msgId, emoji ->
-                            vm.repository.toggleMessageReaction(convId, msgId, loggedInUser.uid, emoji)
-                        },
-                        onAddSyncedYoutubeTrack = { conv, rawUrl, playNow ->
-                            vm.addYoutubeTrackToChatSync(conv, rawUrl, playNow)
-                        },
-                        onJoinConversationSync = { conv ->
-                            val existingTrack = syncRooms[conv.syncRoomId]?.currentTrack
-                            vm.repository.joinSyncRoom(
-                                roomId = conv.syncRoomId,
-                                roomLabel = "Trò chuyện • ${conv.partner.displayName}",
-                                user = loggedInUser,
-                                initialTrack = existingTrack
+            if (showProfileSheet) {
+                ProfileSettingsSheet(
+                    user = loggedInUser,
+                    useDynamicColor = useDynamicColor,
+                    darkThemeOverride = darkOverride,
+                    refreshRateInfo = refreshRateInfo,
+                    onToggleAutoHighHz = { enabled ->
+                        if (activity != null) {
+                            DisplayRefreshRateManager.setAutoHighRefreshRate(activity, enabled)
+                            val hzNow = DisplayRefreshRateManager.state.value.activeHzRounded
+                            vm.showMessage(
+                                if (enabled) "Đã bật tự động tối ưu tần số quét cao ($hzNow Hz)"
+                                else "Đã chuyển về tần số quét mặc định của hệ thống"
                             )
                         }
-                    )
-
-                    MainTab.CONNECT -> ConnectScreen(
-                        currentUser = loggedInUser,
-                        listeningBoxes = listeningBoxes,
-                        isResolvingLink = isResolvingLink,
-                        onCreateBox = { url, vibe, note, onCreated ->
-                            vm.createNewListeningBox(url, vibe, note, onCreated)
-                        },
-                        onEnterBox = { box ->
-                            vm.repository.enterListeningBox(box.id, loggedInUser)
-                        },
-                        onLeaveBox = { box ->
-                            vm.repository.leaveListeningBox(box.id, loggedInUser.uid)
-                        },
-                        onSendBoxEmoji = { boxId, emoji ->
-                            vm.repository.sendBoxReaction(boxId, emoji)
-                        },
-                        onSendBoxMessage = { boxId, text ->
-                            vm.repository.sendBoxQuickMessage(boxId, loggedInUser, text)
-                        },
-                        onChangeBoxTrack = { boxId, newUrl ->
-                            vm.updateTrackInsideBox(boxId, newUrl)
-                        },
-                        onStartDirectChatWithStranger = { partner ->
-                            val conv = vm.repository.startOrOpenDirectChat(partner)
-                            currentTab = MainTab.CHAT
-                            activeChatConvId = conv.id
-                        }
-                    )
-                }
+                    },
+                    onToggleDynamicColor = { vm.toggleDynamicColor(it) },
+                    onChangeDarkTheme = { vm.setDarkThemeOverride(it) },
+                    onSignOut = {
+                        showProfileSheet = false
+                        vm.signOut(context)
+                    },
+                    onDismiss = { showProfileSheet = false }
+                )
             }
         }
-    }
-
-    if (showProfileSheet) {
-        ProfileSettingsSheet(
-            user = loggedInUser,
-            useDynamicColor = useDynamicColor,
-            darkThemeOverride = darkOverride,
-            onToggleDynamicColor = { vm.toggleDynamicColor(it) },
-            onChangeDarkTheme = { vm.setDarkThemeOverride(it) },
-            onSignOut = {
-                showProfileSheet = false
-                vm.signOut(context)
-            },
-            onDismiss = { showProfileSheet = false }
-        )
     }
 }

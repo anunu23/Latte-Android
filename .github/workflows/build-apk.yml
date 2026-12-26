@@ -26,10 +26,17 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          if [ -f "settings.gradle.kts" ]; then
+            gradle assembleDebug --stacktrace
+          elif [ -f "Latte-Android/settings.gradle.kts" ]; then
+            cd Latte-Android && gradle assembleDebug --stacktrace
+          else
+            echo "Could not locate settings.gradle.kts" && exit 1
+          fi
 
       - name: Upload Compiled APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Latte-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: "**/app/build/outputs/apk/debug/app-debug.apk"

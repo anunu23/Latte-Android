@@ -11,6 +11,7 @@ import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.util.DisplayRefreshRateManager
 import com.google.samples.latte.util.YouTubeLinkParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,6 +44,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _darkThemeOverride = MutableStateFlow<Boolean?>(null)
     val darkThemeOverride: StateFlow<Boolean?> = _darkThemeOverride.asStateFlow()
+
+    val refreshRateState = DisplayRefreshRateManager.state
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
