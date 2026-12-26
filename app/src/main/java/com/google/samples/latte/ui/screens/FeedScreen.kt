@@ -234,7 +234,7 @@ fun FeedScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable {
-                                    val summary = "📌 Chia sẻ bài viết của ${targetPost.author.displayName}: "${targetPost.text.take(80)}""
+                                    val summary = "📌 Chia sẻ bài viết của ${targetPost.author.displayName}: \"${targetPost.text.take(80)}\""
                                     onShareToChat(targetPost.id, conv, summary, targetPost.attachedTrack)
                                     activeSharePost = null
                                 }
