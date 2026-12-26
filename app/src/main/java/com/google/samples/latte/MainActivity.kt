@@ -412,7 +412,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                                                 roomId = syncState.roomId,
                                                 isPlaying = nextPlay,
                                                 positionSeconds = currentSec,
-                                                actorUid = activeUser.uid
+                                                actorUid = loggedInUser.uid
                                             )
                                         },
                                         onReSyncNow = { sec ->
@@ -420,7 +420,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                                                 roomId = syncState.roomId,
                                                 isPlaying = syncState.isPlaying,
                                                 positionSeconds = sec,
-                                                actorUid = activeUser.uid
+                                                actorUid = loggedInUser.uid
                                             )
                                             vm.showMessage("Đã đồng bộ lại thời gian phát cho cả phòng!")
                                         },
