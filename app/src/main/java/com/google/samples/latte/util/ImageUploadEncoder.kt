@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
@@ -17,6 +18,8 @@ import coil.request.Options
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -212,12 +215,38 @@ class DataUriFetcher(
     override suspend fun fetch(): FetchResult? {
         val commaIndex = data.indexOf("base64,")
         if (commaIndex == -1) return null
+        val header = data.substring(0, commaIndex).lowercase(Locale.ROOT)
+        val isAnimatedCandidate = header.contains("image/gif") || header.contains("image/webp")
         val encoded = data.substring(commaIndex + 7)
         val bytes = try {
             Base64.decode(encoded, Base64.DEFAULT)
         } catch (_: Exception) {
             return null
         }
+
+        // Hỗ trợ phát động GIF & WebP inline trên Android 9+ (API 28+) bằng ImageDecoder
+        if (isAnimatedCandidate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val animatedDrawable = try {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeDrawable(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (animatedDrawable != null) {
+                if (animatedDrawable is AnimatedImageDrawable) {
+                    animatedDrawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                    animatedDrawable.start()
+                }
+                return DrawableResult(
+                    drawable = animatedDrawable,
+                    isSampled = false,
+                    dataSource = DataSource.MEMORY
+                )
+            }
+        }
+
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         return DrawableResult(
             drawable = BitmapDrawable(options.context.resources, bitmap),

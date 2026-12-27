@@ -113,42 +113,42 @@ object MediaCatalog {
         animatedEmojiGif("shrug", "1f937", "Chịu thua")
     )
 
-    // Các GIF mẫu đã xác thực sẵn trong ứng dụng
+    // Các GIF động mẫu dùng sẵn không cần API key (Unicode Noto Animated Emoji 512px)
     val trendingGifs = listOf(
         GifSample(
             id = "gif_music_cat",
-            title = "Mèo nghe nhạc gật gù",
-            url = "https://media.giphy.com/media/GeimqsH0TLDt4tScGw/giphy.gif",
-            category = "Âm nhạc"
+            title = "Mèo thả tim cực yêu",
+            url = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f63b/512.gif",
+            category = "Yêu thương"
         ),
         GifSample(
-            id = "gif_headphones_vibe",
-            title = "Đeo tai nghe chill",
-            url = "https://media.giphy.com/media/tqfS3mgQU28ko/giphy.gif",
+            id = "gif_music_notes",
+            title = "Đang phiêu cùng nhạc",
+            url = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f3b5/512.gif",
             category = "Âm nhạc"
         ),
         GifSample(
             id = "gif_hello_wave",
             title = "Xin chào làm quen",
-            url = "https://media.giphy.com/media/xT9IgG50Fb7Mi0prBC/giphy.gif",
+            url = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f44b/512.gif",
             category = "Chào hỏi"
         ),
         GifSample(
             id = "gif_dance_party",
-            title = "Nhảy cùng điệu nhạc",
-            url = "https://media.giphy.com/media/blSTtZehjAZ8I/giphy.gif",
+            title = "Quẩy hết mình",
+            url = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f973/512.gif",
             category = "Vui nhộn"
         ),
         GifSample(
             id = "gif_heart_love",
             title = "Yêu thích bài này",
-            url = "https://media.giphy.com/media/M90mJvfWfd5mbUuULX/giphy.gif",
+            url = "https://fonts.gstatic.com/s/e/notoemoji/latest/2764_fe0f/512.gif",
             category = "Yêu thương"
         ),
         GifSample(
-            id = "gif_rain_lofi",
-            title = "Đêm mưa Lofi",
-            url = "https://media.giphy.com/media/67ThRZlYBvibtdF9JH/giphy.gif",
+            id = "gif_sleep_chill",
+            title = "Chill đêm khuya",
+            url = "https://fonts.gstatic.com/s/e/notoemoji/latest/1f634/512.gif",
             category = "Chill"
         )
     )

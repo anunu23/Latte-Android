@@ -31,19 +31,16 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,14 +51,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -79,22 +74,17 @@ import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import com.google.samples.latte.util.ImageUploadEncoder
 import com.google.samples.latte.util.SearchUtils
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class StickerSourceTab(val label: String) {
     COMMUNITY("Cộng đồng"),
     ANIMATED("Emoji động"),
-    GIPHY("GIPHY"),
-    TENOR("Tenor"),
     MINE("Của tôi")
 }
 
 private enum class GifSourceTab(val label: String) {
     COMMUNITY("Cộng đồng"),
-    ANIMATED("Emoji động"),
-    GIPHY("GIPHY"),
-    TENOR("Tenor")
+    ANIMATED("Emoji động")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,11 +112,6 @@ internal fun CommunityStickerModalSheet(
     var remoteCommunityStickers by remember { mutableStateOf<List<CommunityPackItem>>(emptyList()) }
     var isLoadingCommunity by remember { mutableStateOf(false) }
 
-    var thirdPartyItems by remember { mutableStateOf<List<GifSample>>(emptyList()) }
-    var isLoadingApi by remember { mutableStateOf(false) }
-    var apiError by remember { mutableStateOf<String?>(null) }
-    var retryTick by remember { mutableIntStateOf(0) }
-
     val stickerImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -149,7 +134,6 @@ internal fun CommunityStickerModalSheet(
         }
     }
 
-    // Tải các gói JSON cộng đồng mà người dùng đã thêm
     LaunchedEffect(config.communityPackUrls) {
         if (config.communityPackUrls.isEmpty()) {
             remoteCommunityStickers = emptyList()
@@ -164,32 +148,6 @@ internal fun CommunityStickerModalSheet(
         }
         remoteCommunityStickers = collected
         isLoadingCommunity = false
-    }
-
-    // Tải live từ GIPHY / Tenor API (Sticker) khi chuyển tab hoặc gõ tìm kiếm
-    LaunchedEffect(activeTab, searchQuery, config.giphyApiKey, config.tenorApiKey, retryTick) {
-        if (activeTab != StickerSourceTab.GIPHY && activeTab != StickerSourceTab.TENOR) return@LaunchedEffect
-        val key = if (activeTab == StickerSourceTab.GIPHY) config.giphyApiKey else config.tenorApiKey
-        if (key.isBlank()) {
-            thirdPartyItems = emptyList()
-            apiError = null
-            isLoadingApi = false
-            return@LaunchedEffect
-        }
-        if (searchQuery.isNotBlank()) delay(420L)
-        isLoadingApi = true
-        apiError = null
-        val res = if (activeTab == StickerSourceTab.GIPHY) {
-            ThirdPartyMediaRepository.fetchGiphy(key, searchQuery, isSticker = true)
-        } else {
-            ThirdPartyMediaRepository.fetchTenor(key, searchQuery, isSticker = true)
-        }
-        isLoadingApi = false
-        res.onSuccess { list -> thirdPartyItems = list }
-            .onFailure { err ->
-                thirdPartyItems = emptyList()
-                apiError = err.message ?: "Không tải được Sticker"
-            }
     }
 
     ExpressiveModalBottomSheet(onDismissRequest = onDismiss) { _ ->
@@ -217,11 +175,12 @@ internal fun CommunityStickerModalSheet(
                 ) {
                     Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("Nguồn", style = MaterialTheme.typography.labelMedium)
+                    Text("Gói JSON", style = MaterialTheme.typography.labelMedium)
                 }
             }
 
-            // Tabs nguồn Sticker
+            KeyboardMediaHintBanner(text = "Mẹo: Bạn có thể chọn Sticker / Emoji Kitchen thẳng từ bàn phím Gboard, Samsung, OPPO ngay trong ô nhập chat.")
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -241,17 +200,7 @@ internal fun CommunityStickerModalSheet(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = {
-                        Text(
-                            when (activeTab) {
-                                StickerSourceTab.GIPHY -> "Tìm Sticker trên GIPHY (mèo, haha, chào...)"
-                                StickerSourceTab.TENOR -> "Tìm Sticker trên Tenor (cute, love, meme...)"
-                                else -> "Tìm nhanh nhãn dán..."
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
+                    placeholder = { Text("Tìm nhanh nhãn dán...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -317,7 +266,7 @@ internal fun CommunityStickerModalSheet(
                             columns = GridCells.Fixed(4),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().height(270.dp).stretchOverscroll()
+                            modifier = Modifier.fillMaxWidth().height(265.dp).stretchOverscroll()
                         ) {
                             items(filteredRemote, key = { it.id }) { item ->
                                 Surface(
@@ -375,7 +324,7 @@ internal fun CommunityStickerModalSheet(
                         columns = GridCells.Fixed(4),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().height(295.dp).stretchOverscroll()
+                        modifier = Modifier.fillMaxWidth().height(290.dp).stretchOverscroll()
                     ) {
                         items(filtered, key = { it.id }) { item ->
                             Surface(
@@ -401,76 +350,6 @@ internal fun CommunityStickerModalSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                StickerSourceTab.GIPHY, StickerSourceTab.TENOR -> {
-                    val hasKey = if (activeTab == StickerSourceTab.GIPHY) {
-                        config.giphyApiKey.isNotBlank()
-                    } else {
-                        config.tenorApiKey.isNotBlank()
-                    }
-                    val providerName = if (activeTab == StickerSourceTab.GIPHY) "GIPHY" else "Tenor"
-                    if (!hasKey) {
-                        ApiKeyPromptCard(
-                            providerName = providerName,
-                            description = if (activeTab == StickerSourceTab.GIPHY) {
-                                "Dán API Key miễn phí từ developers.giphy.com để tìm hàng triệu Sticker động & Meme cộng đồng."
-                            } else {
-                                "Dán API Key miễn phí từ Google Cloud (Tenor API v2) để mở kho Sticker Tenor trực tiếp."
-                            },
-                            onConfigureClick = { showSourceConfig = true }
-                        )
-                    } else if (isLoadingApi) {
-                        Box(modifier = Modifier.fillMaxWidth().height(275.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
-                    } else if (apiError != null) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().height(275.dp).padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(apiError.orEmpty(), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(onClick = { retryTick++ }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Thử lại")
-                                }
-                                TextButton(onClick = { showSourceConfig = true }) { Text("Sửa Key") }
-                            }
-                        }
-                    } else if (thirdPartyItems.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(275.dp), contentAlignment = Alignment.Center) {
-                            Text("Không tìm thấy Sticker phù hợp trên $providerName.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().height(295.dp).stretchOverscroll()
-                        ) {
-                            items(thirdPartyItems, key = { it.id }) { item ->
-                                Surface(
-                                    onClick = {
-                                        onSendImageSticker(item.url, item.title)
-                                        onDismiss()
-                                    },
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                                ) {
-                                    AsyncImage(
-                                        model = item.previewUrl,
-                                        contentDescription = item.title,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxWidth().height(92.dp).padding(6.dp)
                                     )
                                 }
                             }
@@ -592,7 +471,7 @@ internal fun CommunityStickerModalSheet(
     }
 
     if (showSourceConfig) {
-        ThirdPartyMediaConfigSheet(
+        CommunityPacksConfigSheet(
             onSaved = {
                 onConfigUpdated()
                 showSourceConfig = false
@@ -622,11 +501,6 @@ internal fun CommunityGifModalSheet(
     var remoteCommunityGifs by remember { mutableStateOf<List<GifSample>>(emptyList()) }
     var isLoadingCommunity by remember { mutableStateOf(false) }
 
-    var thirdPartyItems by remember { mutableStateOf<List<GifSample>>(emptyList()) }
-    var isLoadingApi by remember { mutableStateOf(false) }
-    var apiError by remember { mutableStateOf<String?>(null) }
-    var retryTick by remember { mutableIntStateOf(0) }
-
     LaunchedEffect(config.communityPackUrls) {
         if (config.communityPackUrls.isEmpty()) {
             remoteCommunityGifs = emptyList()
@@ -643,31 +517,6 @@ internal fun CommunityGifModalSheet(
         }
         remoteCommunityGifs = collected
         isLoadingCommunity = false
-    }
-
-    LaunchedEffect(activeTab, gifSearch, config.giphyApiKey, config.tenorApiKey, retryTick) {
-        if (activeTab != GifSourceTab.GIPHY && activeTab != GifSourceTab.TENOR) return@LaunchedEffect
-        val key = if (activeTab == GifSourceTab.GIPHY) config.giphyApiKey else config.tenorApiKey
-        if (key.isBlank()) {
-            thirdPartyItems = emptyList()
-            apiError = null
-            isLoadingApi = false
-            return@LaunchedEffect
-        }
-        if (gifSearch.isNotBlank()) delay(420L)
-        isLoadingApi = true
-        apiError = null
-        val res = if (activeTab == GifSourceTab.GIPHY) {
-            ThirdPartyMediaRepository.fetchGiphy(key, gifSearch, isSticker = false)
-        } else {
-            ThirdPartyMediaRepository.fetchTenor(key, gifSearch, isSticker = false)
-        }
-        isLoadingApi = false
-        res.onSuccess { list -> thirdPartyItems = list }
-            .onFailure { err ->
-                thirdPartyItems = emptyList()
-                apiError = err.message ?: "Không tải được GIF"
-            }
     }
 
     ExpressiveModalBottomSheet(onDismissRequest = onDismiss) { _ ->
@@ -695,10 +544,12 @@ internal fun CommunityGifModalSheet(
                     ) {
                         Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Nguồn", style = MaterialTheme.typography.labelMedium)
+                        Text("Gói JSON", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
+
+            KeyboardMediaHintBanner(text = "Mẹo: Nhấn nút GIF ngay trên bàn phím Gboard, Samsung hoặc OPPO tại ô nhập tin nhắn để gửi trực tiếp (không cần API key).")
 
             Row(
                 modifier = Modifier
@@ -718,17 +569,7 @@ internal fun CommunityGifModalSheet(
             OutlinedTextField(
                 value = gifSearch,
                 onValueChange = { gifSearch = it },
-                placeholder = {
-                    Text(
-                        when (activeTab) {
-                            GifSourceTab.GIPHY -> "Tìm GIF trên GIPHY (mèo, cười, dance, meme...)"
-                            GifSourceTab.TENOR -> "Tìm GIF trên Tenor (hello, love, chill...)"
-                            else -> "Tìm GIF (mèo, chill, nhảy, tim...)"
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
+                placeholder = { Text("Tìm GIF (mèo, chill, nhảy, tim...)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (gifSearch.isNotEmpty()) {
@@ -742,132 +583,59 @@ internal fun CommunityGifModalSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            when (activeTab) {
-                GifSourceTab.COMMUNITY, GifSourceTab.ANIMATED -> {
-                    val baseList = if (activeTab == GifSourceTab.COMMUNITY) {
-                        remoteCommunityGifs + MediaCatalog.trendingGifs
-                    } else {
-                        MediaCatalog.animatedEmojiPack
-                    }
-                    val filtered = remember(baseList, gifSearch) {
-                        if (gifSearch.isBlank()) baseList
-                        else baseList.filter {
-                            SearchUtils.matchesQuery(it.title, gifSearch) ||
-                                SearchUtils.matchesQuery(it.category, gifSearch)
-                        }
-                    }
-                    if (isLoadingCommunity && activeTab == GifSourceTab.COMMUNITY && remoteCommunityGifs.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth().height(255.dp).stretchOverscroll()
-                        ) {
-                            items(filtered, key = { it.id }) { gif ->
-                                Card(
-                                    onClick = {
-                                        onSendGif(gif.title, gif.url)
-                                        onDismiss()
-                                    },
-                                    shape = RoundedCornerShape(18.dp)
-                                ) {
-                                    Box(modifier = Modifier.height(118.dp).fillMaxWidth()) {
-                                        AsyncImage(
-                                            model = gif.previewUrl,
-                                            contentDescription = gif.title,
-                                            contentScale = if (activeTab == GifSourceTab.ANIMATED) ContentScale.Fit else ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        )
-                                        Surface(
-                                            color = Color.Black.copy(alpha = 0.55f),
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = gif.title,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            val baseList = if (activeTab == GifSourceTab.COMMUNITY) {
+                remoteCommunityGifs + MediaCatalog.trendingGifs
+            } else {
+                MediaCatalog.animatedEmojiPack
+            }
+            val filtered = remember(baseList, gifSearch) {
+                if (gifSearch.isBlank()) baseList
+                else baseList.filter {
+                    SearchUtils.matchesQuery(it.title, gifSearch) ||
+                        SearchUtils.matchesQuery(it.category, gifSearch)
                 }
-
-                GifSourceTab.GIPHY, GifSourceTab.TENOR -> {
-                    val hasKey = if (activeTab == GifSourceTab.GIPHY) {
-                        config.giphyApiKey.isNotBlank()
-                    } else {
-                        config.tenorApiKey.isNotBlank()
-                    }
-                    val providerName = if (activeTab == GifSourceTab.GIPHY) "GIPHY" else "Tenor"
-                    if (!hasKey) {
-                        ApiKeyPromptCard(
-                            providerName = providerName,
-                            description = if (activeTab == GifSourceTab.GIPHY) {
-                                "Dán API Key miễn phí từ developers.giphy.com để mở kho GIF Trending & tìm kiếm vô hạn."
-                            } else {
-                                "Dán API Key miễn phí từ Google Cloud (Tenor API v2) để mở kho GIF Tenor trực tiếp."
+            }
+            if (isLoadingCommunity && activeTab == GifSourceTab.COMMUNITY && remoteCommunityGifs.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().height(250.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().height(250.dp).stretchOverscroll()
+                ) {
+                    items(filtered, key = { it.id }) { gif ->
+                        Card(
+                            onClick = {
+                                onSendGif(gif.title, gif.url)
+                                onDismiss()
                             },
-                            onConfigureClick = { showSourceConfig = true }
-                        )
-                    } else if (isLoadingApi) {
-                        Box(modifier = Modifier.fillMaxWidth().height(255.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
-                    } else if (apiError != null) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().height(255.dp).padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                            shape = RoundedCornerShape(18.dp)
                         ) {
-                            Text(apiError.orEmpty(), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(onClick = { retryTick++ }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Thử lại")
-                                }
-                                TextButton(onClick = { showSourceConfig = true }) { Text("Sửa Key") }
-                            }
-                        }
-                    } else if (thirdPartyItems.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxWidth().height(255.dp), contentAlignment = Alignment.Center) {
-                            Text("Không tìm thấy GIF phù hợp trên $providerName.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth().height(255.dp).stretchOverscroll()
-                        ) {
-                            items(thirdPartyItems, key = { it.id }) { gif ->
-                                Card(
-                                    onClick = {
-                                        onSendGif(gif.title, gif.url)
-                                        onDismiss()
-                                    },
-                                    shape = RoundedCornerShape(18.dp)
+                            Box(modifier = Modifier.height(118.dp).fillMaxWidth()) {
+                                AsyncImage(
+                                    model = gif.previewUrl,
+                                    contentDescription = gif.title,
+                                    contentScale = if (activeTab == GifSourceTab.ANIMATED) ContentScale.Fit else ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                )
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
                                 ) {
-                                    AsyncImage(
-                                        model = gif.previewUrl,
-                                        contentDescription = gif.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxWidth().height(118.dp)
+                                    Text(
+                                        text = gif.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }
@@ -901,7 +669,7 @@ internal fun CommunityGifModalSheet(
     }
 
     if (showSourceConfig) {
-        ThirdPartyMediaConfigSheet(
+        CommunityPacksConfigSheet(
             onSaved = {
                 onConfigUpdated()
                 showSourceConfig = false
@@ -912,61 +680,40 @@ internal fun CommunityGifModalSheet(
 }
 
 @Composable
-private fun ApiKeyPromptCard(
-    providerName: String,
-    description: String,
-    onConfigureClick: () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        modifier = Modifier.fillMaxWidth().height(255.dp)
+private fun KeyboardMediaHintBanner(text: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "Kết nối kho $providerName",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+            Icon(
+                imageVector = Icons.Rounded.Keyboard,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
             )
-            Spacer(modifier = Modifier.height(14.dp))
-            Button(onClick = onConfigureClick, shape = RoundedCornerShape(50)) {
-                Text("Nhập API Key ngay")
-            }
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ThirdPartyMediaConfigSheet(
+private fun CommunityPacksConfigSheet(
     onSaved: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val initial = remember { ThirdPartyMediaRepository.loadConfig(context) }
-    var giphyKey by remember { mutableStateOf(initial.giphyApiKey) }
-    var tenorKey by remember { mutableStateOf(initial.tenorApiKey) }
     var packUrls by remember { mutableStateOf(initial.communityPackUrls) }
     var newPackUrl by remember { mutableStateOf("") }
 
@@ -979,54 +726,14 @@ private fun ThirdPartyMediaConfigSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Nguồn Sticker & GIF bên thứ 3",
+                text = "Gói Sticker & GIF cộng đồng",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Key và URL gói được lưu riêng trên thiết bị của bạn (không gửi lên máy chủ).",
+                text = "Thêm link JSON công khai (raw GitHub / jsDelivr) để mở rộng kho Sticker & GIF dùng chung không cần API key. Link chỉ lưu cục bộ trên thiết bị của bạn.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            OutlinedTextField(
-                value = giphyKey,
-                onValueChange = { giphyKey = it },
-                label = { Text("GIPHY API Key (developers.giphy.com)") },
-                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = tenorKey,
-                onValueChange = { tenorKey = it },
-                label = { Text("Tenor API v2 Key (Google Cloud)") },
-                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Button(
-                onClick = {
-                    ThirdPartyMediaRepository.saveApiKeys(context, giphyKey, tenorKey)
-                    Toast.makeText(context, "Đã lưu API Key!", Toast.LENGTH_SHORT).show()
-                    onSaved()
-                },
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Lưu cấu hình API Key")
-            }
-
-            HorizontalDivider()
-
-            Text(
-                text = "Gói cộng đồng JSON (GitHub / jsDelivr)",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = "Định dạng hỗ trợ: [{\"title\":\"Tên\",\"url\":\"https://...\",\"type\":\"sticker\"|\"gif\",\"pack\":\"Tên bộ\"}]",

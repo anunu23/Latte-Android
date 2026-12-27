@@ -75,7 +75,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
 import com.google.samples.latte.ui.theme.LocalMotionProfile
+import android.widget.Toast
 import com.google.samples.latte.ui.theme.MorphingContainerShape
+import com.google.samples.latte.util.SharedMediaCloudSync
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -300,6 +302,10 @@ fun ImageViewerDialog(
                     IconButton(
                         onClick = {
                             val rawUrl = currentItem.url
+                            if (SharedMediaCloudSync.isSharedMediaUri(rawUrl) || rawUrl.startsWith("data:image/", ignoreCase = true)) {
+                                Toast.makeText(context, "Ảnh/GIF nội bộ trong cuộc trò chuyện hiện chỉ xem trực tiếp trên Latte.", Toast.LENGTH_SHORT).show()
+                                return@IconButton
+                            }
                             val shareIntent = if (rawUrl.startsWith("content://") || rawUrl.startsWith("file://")) {
                                 Intent(Intent.ACTION_SEND).apply {
                                     type = if (currentItem.isGif) "image/gif" else "image/*"
@@ -559,8 +565,36 @@ private fun ZoomableImagePage(
             },
         contentAlignment = Alignment.Center
     ) {
+        val resolvedMedia = rememberResolvedMediaState(item.url)
+        if (resolvedMedia.isLoading) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(32.dp)
+            )
+            return@Box
+        }
+        if (resolvedMedia.errorText != null || resolvedMedia.model == null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BrokenImage,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(48.dp)
+                )
+                Text(
+                    text = resolvedMedia.errorText ?: "Không thể tải hình ảnh này",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.75f)
+                )
+            }
+            return@Box
+        }
         SubcomposeAsyncImage(
-            model = item.url,
+            model = resolvedMedia.model,
             contentDescription = item.senderName.ifBlank { "Hình ảnh" },
             contentScale = ContentScale.Fit,
             loading = {

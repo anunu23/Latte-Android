@@ -3,14 +3,13 @@ package com.google.samples.latte.data
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.util.UUID
 
 data class CommunityPackItem(
@@ -22,22 +21,16 @@ data class CommunityPackItem(
 )
 
 data class ThirdPartyMediaConfig(
-    val giphyApiKey: String = "",
-    val tenorApiKey: String = "",
     val communityPackUrls: List<String> = emptyList()
 )
 
 /**
- * Kết nối kho Sticker & GIF bên thứ 3 & cộng đồng:
- * - GIPHY API v1 (GIF + Sticker trending & tìm kiếm tiếng Việt/Anh).
- * - Tenor API v2 (GIF + Sticker trending & tìm kiếm tiếng Việt/Anh).
+ * Quản lý kho Sticker & GIF cộng đồng không cần API key:
  * - Gói cộng đồng mở dạng JSON URL (raw GitHub / jsDelivr / CDN cá nhân).
  * - Kho Sticker cá nhân tải từ thư viện máy (Base64 WebP nhẹ gửi đồng bộ qua Firebase RTDB).
  */
 object ThirdPartyMediaRepository {
     private const val PREFS_NAME = "latte_third_party_media_prefs"
-    private const val KEY_GIPHY_API = "giphy_api_key"
-    private const val KEY_TENOR_API = "tenor_api_key"
     private const val KEY_PACK_URLS = "community_pack_urls_json"
     private const val KEY_CUSTOM_STICKERS = "custom_saved_stickers_json"
 
@@ -52,19 +45,7 @@ object ThirdPartyMediaRepository {
         val packUrls = if (rawPacks.isNotBlank()) {
             runCatching { json.decodeFromString<List<String>>(rawPacks) }.getOrDefault(emptyList())
         } else emptyList()
-        return ThirdPartyMediaConfig(
-            giphyApiKey = prefs.getString(KEY_GIPHY_API, "").orEmpty().trim(),
-            tenorApiKey = prefs.getString(KEY_TENOR_API, "").orEmpty().trim(),
-            communityPackUrls = packUrls
-        )
-    }
-
-    fun saveApiKeys(context: Context, giphyKey: String, tenorKey: String) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_GIPHY_API, giphyKey.trim())
-            .putString(KEY_TENOR_API, tenorKey.trim())
-            .apply()
+        return ThirdPartyMediaConfig(communityPackUrls = packUrls)
     }
 
     fun addCommunityPackUrl(context: Context, rawUrl: String): List<String> {
@@ -125,111 +106,6 @@ object ThirdPartyMediaRepository {
         return updated
     }
 
-    suspend fun fetchGiphy(
-        apiKey: String,
-        query: String,
-        isSticker: Boolean,
-        limit: Int = 24
-    ): Result<List<GifSample>> = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Chưa cấu hình GIPHY API Key"))
-        }
-        val kindPath = if (isSticker) "stickers" else "gifs"
-        val cleanQuery = query.trim()
-        val endpoint = if (cleanQuery.isBlank()) {
-            "https://api.giphy.com/v1/$kindPath/trending?api_key=${URLEncoder.encode(cleanKey, "UTF-8")}&limit=$limit&rating=g"
-        } else {
-            "https://api.giphy.com/v1/$kindPath/search?api_key=${URLEncoder.encode(cleanKey, "UTF-8")}&q=${URLEncoder.encode(cleanQuery, "UTF-8")}&limit=$limit&rating=g&lang=vi"
-        }
-        try {
-            val body = httpGet(endpoint)
-            val root = JSONObject(body)
-            val data = root.optJSONArray("data") ?: JSONArray()
-            val results = mutableListOf<GifSample>()
-            for (i in 0 until data.length()) {
-                val obj = data.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "giphy_$i")
-                val title = obj.optString("title", if (isSticker) "Sticker GIPHY" else "GIF GIPHY").ifBlank { "GIPHY" }
-                val images = obj.optJSONObject("images") ?: continue
-                val fixed = images.optJSONObject("fixed_width")?.optString("url").orEmpty()
-                val fixedSmall = images.optJSONObject("fixed_width_small")?.optString("url").orEmpty()
-                val downsized = images.optJSONObject("downsized")?.optString("url").orEmpty()
-                val original = images.optJSONObject("original")?.optString("url").orEmpty()
-                val fullUrl = fixed.ifBlank { downsized }.ifBlank { original }
-                val preview = fixedSmall.ifBlank { fixed }.ifBlank { fullUrl }
-                if (fullUrl.startsWith("http")) {
-                    results.add(
-                        GifSample(
-                            id = "giphy_$id",
-                            title = title,
-                            url = fullUrl,
-                            category = "GIPHY",
-                            previewUrl = preview
-                        )
-                    )
-                }
-            }
-            Result.success(results)
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException(e.message ?: "Không tải được dữ liệu từ GIPHY"))
-        }
-    }
-
-    suspend fun fetchTenor(
-        apiKey: String,
-        query: String,
-        isSticker: Boolean,
-        limit: Int = 24
-    ): Result<List<GifSample>> = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Chưa cấu hình Tenor API Key"))
-        }
-        val cleanQuery = query.trim()
-        val filterParam = if (isSticker) "&searchfilter=sticker" else ""
-        val endpoint = if (cleanQuery.isBlank()) {
-            "https://tenor.googleapis.com/v2/featured?key=${URLEncoder.encode(cleanKey, "UTF-8")}&client_key=latte_app&limit=$limit&locale=vi_VN$filterParam"
-        } else {
-            "https://tenor.googleapis.com/v2/search?key=${URLEncoder.encode(cleanKey, "UTF-8")}&q=${URLEncoder.encode(cleanQuery, "UTF-8")}&client_key=latte_app&limit=$limit&locale=vi_VN$filterParam"
-        }
-        try {
-            val body = httpGet(endpoint)
-            val root = JSONObject(body)
-            val items = root.optJSONArray("results") ?: JSONArray()
-            val results = mutableListOf<GifSample>()
-            for (i in 0 until items.length()) {
-                val obj = items.optJSONObject(i) ?: continue
-                val id = obj.optString("id", "tenor_$i")
-                val title = obj.optString("content_description", "")
-                    .ifBlank { obj.optString("title", "") }
-                    .ifBlank { if (isSticker) "Sticker Tenor" else "GIF Tenor" }
-                val formats = obj.optJSONObject("media_formats") ?: continue
-                val gif = formats.optJSONObject("gif")?.optString("url").orEmpty()
-                val tinyGif = formats.optJSONObject("tinygif")?.optString("url").orEmpty()
-                val webp = formats.optJSONObject("webp")?.optString("url").orEmpty()
-                val nanoGif = formats.optJSONObject("nanogif")?.optString("url").orEmpty()
-                val fullUrl = (if (isSticker) webp.ifBlank { tinyGif } else tinyGif.ifBlank { gif })
-                    .ifBlank { gif }.ifBlank { webp }
-                val preview = nanoGif.ifBlank { tinyGif }.ifBlank { fullUrl }
-                if (fullUrl.startsWith("http")) {
-                    results.add(
-                        GifSample(
-                            id = "tenor_$id",
-                            title = title,
-                            url = fullUrl,
-                            category = "Tenor",
-                            previewUrl = preview
-                        )
-                    )
-                }
-            }
-            Result.success(results)
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException(e.message ?: "Không tải được dữ liệu từ Tenor"))
-        }
-    }
-
     /**
      * Tải gói Sticker/GIF cộng đồng từ một URL JSON công khai:
      * - Hỗ trợ mảng trực tiếp: `[{"title":"...","url":"https://...","type":"sticker|gif","pack":"..."}]`
@@ -284,14 +160,14 @@ object ThirdPartyMediaRepository {
             readTimeout = 8000
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "LatteAndroid/1.7.4")
+            setRequestProperty("User-Agent", "LatteAndroid/1.7.5")
         }
         try {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code: hãy kiểm tra lại API key hoặc URL")
+                throw IllegalStateException("HTTP $code: hãy kiểm tra lại URL gói cộng đồng")
             }
             return text
         } finally {

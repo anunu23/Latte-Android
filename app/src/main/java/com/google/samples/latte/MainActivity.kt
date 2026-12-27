@@ -934,6 +934,16 @@ fun LatteAppRoot(
                                 onToggleReaction = { convId, msgId, emoji ->
                                     vm.repository.toggleMessageReaction(convId, msgId, loggedInUser.uid, emoji)
                                 },
+                                onSendKeyboardMedia = { convId, uri, mimeHint, replyTo, releasePerm ->
+                                    vm.sendKeyboardMediaMessage(
+                                        context = context,
+                                        convId = convId,
+                                        uri = uri,
+                                        mimeHint = mimeHint,
+                                        replyToMessage = replyTo,
+                                        releasePermission = releasePerm
+                                    )
+                                },
                                 onRecallMessage = { convId, msgId ->
                                     vm.recallMessage(convId, msgId)
                                 },

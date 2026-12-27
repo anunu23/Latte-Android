@@ -4,7 +4,25 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import com.google.samples.latte.ui.components.rememberResolvedMediaState
+import com.google.samples.latte.util.SharedMediaCloudSync
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -134,8 +152,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -200,6 +216,13 @@ fun ChatScreen(
         replyTo: ChatMessage?
     ) -> Unit,
     onToggleReaction: (convId: String, msgId: String, emoji: String) -> Unit,
+    onSendKeyboardMedia: (
+        convId: String,
+        uri: Uri,
+        mimeHint: String?,
+        replyTo: ChatMessage?,
+        releasePermission: () -> Unit
+    ) -> Unit = { _, _, _, _, rel -> rel() },
     onRecallMessage: (convId: String, msgId: String) -> Unit = { _, _ -> },
     onDeleteConversation: (ChatConversation) -> Unit = {},
     onAddSyncedYoutubeTrack: (conv: ChatConversation, rawUrl: String, playNow: Boolean) -> Unit,
@@ -347,6 +370,9 @@ fun ChatScreen(
                     isResolvingLink = isResolvingLink,
                     onSendMessage = { type, text, mediaUrl, sEmoji, sLabel, track, replyTo ->
                         onSendMessage(latestDisplayConv.id, type, text, mediaUrl, sEmoji, sLabel, track, replyTo)
+                    },
+                    onSendKeyboardMedia = { uri, mimeHint, replyTo, releasePerm ->
+                        onSendKeyboardMedia(latestDisplayConv.id, uri, mimeHint, replyTo, releasePerm)
                     },
                     onToggleReaction = { msgId, emoji ->
                         onToggleReaction(latestDisplayConv.id, msgId, emoji)
@@ -665,6 +691,12 @@ private fun ChatRoomView(
         replyTo: ChatMessage?
     ) -> Unit,
     onToggleReaction: (msgId: String, emoji: String) -> Unit,
+    onSendKeyboardMedia: (
+        uri: Uri,
+        mimeHint: String?,
+        replyTo: ChatMessage?,
+        releasePermission: () -> Unit
+    ) -> Unit = { _, _, _, rel -> rel() },
     onRecallMessage: (msgId: String) -> Unit = {},
     onAddYoutubeMusic: (url: String, playNow: Boolean) -> Unit,
     onAddAudioFileUri: (uri: Uri) -> Unit,
@@ -688,7 +720,7 @@ private fun ChatRoomView(
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
     val context = LocalContext.current
     val chatScope = rememberCoroutineScope()
-    val inputFocusRequester = remember { FocusRequester() }
+    var focusRequestTick by remember { mutableIntStateOf(0) }
     var menuTargetMsgId by remember { mutableStateOf<String?>(null) }
     var recallConfirmMsgId by remember { mutableStateOf<String?>(null) }
     var replyTargetMsg by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
@@ -698,10 +730,7 @@ private fun ChatRoomView(
 
     val startReplyingTo: (ChatMessage) -> Unit = { target ->
         replyTargetMsg = target
-        try {
-            inputFocusRequester.requestFocus()
-        } catch (_: Exception) {
-        }
+        focusRequestTick++
     }
 
     LaunchedEffect(highlightedMsgId) {
@@ -1018,15 +1047,18 @@ private fun ChatRoomView(
                                 if (!target.isRecalled && target.mediaUrl.isNotBlank() &&
                                     (target.type == MessageType.IMAGE || target.type == MessageType.GIF || target.type == MessageType.STICKER)
                                 ) {
-                                    AsyncImage(
-                                        model = target.mediaUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    val previewMedia = rememberResolvedMediaState(target.mediaUrl)
+                                    if (previewMedia.model != null) {
+                                        AsyncImage(
+                                            model = previewMedia.model,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
                                 } else if (!target.isRecalled && target.type == MessageType.MUSIC_SYNC && target.attachedTrack != null) {
                                     MusicTrackCover(
                                         track = target.attachedTrack,
@@ -1074,24 +1106,20 @@ private fun ChatRoomView(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedTextField(
+                    KeyboardAwareChatInput(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        placeholder = {
-                            Text(
-                                text = replyTargetMsg?.let {
-                                    if (it.sender.uid == currentUser.uid) "Trả lời chính bạn..."
-                                    else "Trả lời ${it.sender.displayName}..."
-                                } ?: "Nhắn tin (vuốt để trả lời, giữ để mở menu)...",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        placeholder = replyTargetMsg?.let {
+                            if (it.sender.uid == currentUser.uid) "Trả lời chính bạn..."
+                            else "Trả lời ${it.sender.displayName}..."
+                        } ?: "Nhắn tin hoặc dán GIF/Sticker từ bàn phím...",
+                        focusRequestTick = focusRequestTick,
+                        onMediaReceived = { uri, mimeHint, releasePerm ->
+                            val currentReply = replyTargetMsg
+                            replyTargetMsg = null
+                            onSendKeyboardMedia(uri, mimeHint, currentReply, releasePerm)
                         },
-                        shape = RoundedCornerShape(26.dp),
-                        maxLines = 4,
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(inputFocusRequester)
+                        modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     FilledTonalIconButton(
@@ -1776,15 +1804,18 @@ private fun ChatMessageBubble(
                                 originalMsg.mediaUrl.isNotBlank() &&
                                 (originalMsg.type == MessageType.IMAGE || originalMsg.type == MessageType.GIF || originalMsg.type == MessageType.STICKER)
                             ) {
-                                AsyncImage(
-                                    model = originalMsg.mediaUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                val quoteThumb = rememberResolvedMediaState(originalMsg.mediaUrl)
+                                if (quoteThumb.model != null) {
+                                    AsyncImage(
+                                        model = quoteThumb.model,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
                             }
                             Text(
                                 text = quoteText,
@@ -1804,15 +1835,33 @@ private fun ChatMessageBubble(
                 when (message.type) {
                     MessageType.STICKER -> {
                         if (message.mediaUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = message.mediaUrl,
-                                contentDescription = message.stickerLabel.ifBlank { "Sticker" },
-                                contentScale = ContentScale.Fit,
+                            val stickerMedia = rememberResolvedMediaState(message.mediaUrl)
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(136.dp)
                                     .clip(RoundedCornerShape(18.dp))
                                     .combinedClickable(onClick = {}, onLongClick = onLongPress)
-                            )
+                            ) {
+                                when {
+                                    stickerMedia.isLoading -> CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    stickerMedia.model != null -> AsyncImage(
+                                        model = stickerMedia.model,
+                                        contentDescription = message.stickerLabel.ifBlank { "Sticker" },
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    else -> Text(
+                                        text = "Không tải được Sticker",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
                         } else {
                             Surface(
                                 shape = RoundedCornerShape(24.dp),
@@ -1842,13 +1891,33 @@ private fun ChatMessageBubble(
                                     onLongClick = onLongPress
                                 )
                         ) {
-                            Box {
-                                AsyncImage(
-                                    model = message.mediaUrl,
-                                    contentDescription = message.text,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxWidth().height(190.dp)
-                                )
+                            val imgMedia = rememberResolvedMediaState(message.mediaUrl)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            ) {
+                                when {
+                                    imgMedia.isLoading -> CircularProgressIndicator(
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    imgMedia.model != null -> AsyncImage(
+                                        model = imgMedia.model,
+                                        contentDescription = message.text,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    else -> Text(
+                                        text = imgMedia.errorText ?: "Không tải được ảnh",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
                                 if (message.type == MessageType.GIF) {
                                     Surface(
                                         shape = RoundedCornerShape(50),
@@ -2316,6 +2385,222 @@ private fun TypingIndicatorBubble(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+private val KEYBOARD_MEDIA_MIME_TYPES = arrayOf(
+    "image/gif",
+    "image/webp",
+    "image/png",
+    "image/jpeg",
+    "image/*"
+)
+
+/**
+ * Ô nhập tin nhắn hỗ trợ nhận GIF, Sticker, Emoji Kitchen và ảnh trực tiếp từ bàn phím
+ * (Gboard, bàn phím Samsung, OPPO/ColorOS, SwiftKey...) cũng như dán từ Clipboard và kéo thả.
+ * Không cần thêm bất kỳ API key hay thư viện Gradle ngoài nào.
+ */
+@Composable
+private fun KeyboardAwareChatInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    focusRequestTick: Int,
+    onMediaReceived: (uri: Uri, mimeHint: String?, releasePermission: () -> Unit) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOnValueChange = androidx.compose.runtime.rememberUpdatedState(onValueChange)
+    val latestOnMediaReceived = androidx.compose.runtime.rememberUpdatedState(onMediaReceived)
+    val latestValue = androidx.compose.runtime.rememberUpdatedState(value)
+
+    var isFocused by remember { mutableStateOf(false) }
+    var editTextRef by remember { mutableStateOf<EditText?>(null) }
+    val syncingFromCompose = remember { booleanArrayOf(false) }
+
+    val textColorArgb = MaterialTheme.colorScheme.onSurface.toArgb()
+    val borderColor = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    val borderWidth = if (isFocused) 1.5.dp else 1.dp
+
+    LaunchedEffect(focusRequestTick) {
+        if (focusRequestTick > 0) {
+            val et = editTextRef ?: return@LaunchedEffect
+            et.requestFocus()
+            try {
+                val imm = et.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(borderWidth, borderColor),
+        modifier = modifier
+    ) {
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxWidth(),
+                factory = { ctx ->
+                    var lastHandledUri: Uri? = null
+                    var lastHandledAtMs = 0L
+
+                    fun dispatchMedia(uri: Uri, mime: String?, releaseFn: () -> Unit) {
+                        val now = System.currentTimeMillis()
+                        if (uri == lastHandledUri && now - lastHandledAtMs < 600L) {
+                            releaseFn()
+                            return
+                        }
+                        lastHandledUri = uri
+                        lastHandledAtMs = now
+                        latestOnMediaReceived.value(uri, mime, releaseFn)
+                    }
+
+                    val editText = object : EditText(ctx) {
+                        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+                            val ic = super.onCreateInputConnection(outAttrs) ?: return null
+                            EditorInfoCompat.setContentMimeTypes(outAttrs, KEYBOARD_MEDIA_MIME_TYPES)
+                            val commitListener = InputConnectionCompat.OnCommitContentListener { info, flags, _ ->
+                                var granted = false
+                                if ((flags and InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
+                                    try {
+                                        info.requestPermission()
+                                        granted = true
+                                    } catch (_: Exception) {
+                                        return@OnCommitContentListener false
+                                    }
+                                }
+                                val mime = if (info.description.mimeTypeCount > 0) {
+                                    info.description.getMimeType(0)
+                                } else {
+                                    null
+                                }
+                                val uri = info.contentUri
+                                val releaseBlock: () -> Unit = {
+                                    if (granted) {
+                                        try {
+                                            info.releasePermission()
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }
+                                // Đảm bảo nếu bàn phím thu hồi quyền quá nhanh vẫn chép được an toàn ngay
+                                try {
+                                    dispatchMedia(uri, mime, releaseBlock)
+                                } catch (_: Exception) {
+                                    releaseBlock()
+                                    return@OnCommitContentListener false
+                                }
+                                true
+                            }
+                            @Suppress("DEPRECATION")
+                            return InputConnectionCompat.createWrapper(ic, outAttrs, commitListener)
+                        }
+                    }.apply {
+                        background = null
+                        setPadding(0, 0, 0, 0)
+                        minHeight = 0
+                        maxLines = 4
+                        isVerticalScrollBarEnabled = true
+                        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                        inputType = InputType.TYPE_CLASS_TEXT or
+                            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                        setTextColor(textColorArgb)
+                        includeFontPadding = false
+                        setText(latestValue.value)
+                        setSelection(text.length)
+
+                        setOnFocusChangeListener { _, hasFocus ->
+                            isFocused = hasFocus
+                        }
+
+                        addTextChangedListener(object : TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                            override fun afterTextChanged(s: Editable?) {
+                                if (!syncingFromCompose[0]) {
+                                    val next = s?.toString().orEmpty()
+                                    if (next != latestValue.value) {
+                                        latestOnValueChange.value(next)
+                                    }
+                                }
+                            }
+                        })
+
+                        // Hỗ trợ dán GIF / Sticker / ảnh từ Clipboard (Samsung, Gboard, Chrome) và kéo thả
+                        ViewCompat.setOnReceiveContentListener(this, KEYBOARD_MEDIA_MIME_TYPES) { _, payload ->
+                            val clip = payload.clip
+                            var foundUri: Uri? = null
+                            var foundMime: String? = null
+                            for (idx in 0 until clip.itemCount) {
+                                val itemUri = clip.getItemAt(idx)?.uri ?: continue
+                                val descMime = if (clip.description.mimeTypeCount > 0) {
+                                    clip.description.getMimeType(0)
+                                } else null
+                                val realMime = descMime?.takeIf { it != "image/*" }
+                                    ?: try { ctx.contentResolver.getType(itemUri) } catch (_: Exception) { null }
+                                if (realMime == null ||
+                                    realMime.startsWith("image/", ignoreCase = true) ||
+                                    realMime == "application/octet-stream"
+                                ) {
+                                    foundUri = itemUri
+                                    foundMime = realMime
+                                    break
+                                }
+                            }
+                            if (foundUri != null) {
+                                // Copy ngay thành tệp tạm trên bộ nhớ đệm để tránh mất quyền sau khi return
+                                val captured = SharedMediaCloudSync.captureUriToTempFile(ctx, foundUri, foundMime)
+                                captured.onSuccess { media ->
+                                    dispatchMedia(Uri.fromFile(media.tempFile), media.mimeType) {
+                                        try {
+                                            media.tempFile.delete()
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }.onFailure {
+                                    dispatchMedia(foundUri, foundMime) {}
+                                }
+                                null
+                            } else {
+                                payload
+                            }
+                        }
+                    }
+
+                    editTextRef = editText
+                    editText
+                },
+                update = { et ->
+                    et.setTextColor(textColorArgb)
+                    val cur = et.text?.toString().orEmpty()
+                    if (cur != value) {
+                        syncingFromCompose[0] = true
+                        et.setText(value)
+                        et.setSelection(value.length)
+                        syncingFromCompose[0] = false
+                    }
+                }
+            )
         }
     }
 }

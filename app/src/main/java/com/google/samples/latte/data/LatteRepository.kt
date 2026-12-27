@@ -25,6 +25,7 @@ import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.SharedAudioCloudSync
+import com.google.samples.latte.util.SharedMediaCloudSync
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -3206,6 +3207,9 @@ class LatteRepository(context: Context) {
             if (SharedAudioCloudSync.isSharedAudioUri(oldTrack.originalUrl)) {
                 SharedAudioCloudSync.deleteSharedAudio(appContext, oldTrack.originalUrl)
             }
+        }
+        if (SharedMediaCloudSync.isSharedMediaUri(target.mediaUrl)) {
+            SharedMediaCloudSync.deleteSharedMedia(appContext, target.mediaUrl)
         }
 
         if (isCloudMode) {

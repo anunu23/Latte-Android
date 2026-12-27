@@ -21,6 +21,7 @@ import com.google.samples.latte.util.DisplayRefreshRateManager
 import com.google.samples.latte.util.ImageUploadEncoder
 import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.SharedAudioCloudSync
+import com.google.samples.latte.util.SharedMediaCloudSync
 import com.google.samples.latte.util.YouTubeLinkParser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -612,6 +613,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (type == MessageType.VIDEO && repository.isCloudMode && mediaUrl.startsWith("content://")) {
                 _snackbarMessage.value = "Video từ máy hiện chỉ xem được trên thiết bị của bạn (cần Firebase Storage để gửi qua mạng)."
+            }
+        }
+    }
+
+    fun sendKeyboardMediaMessage(
+        context: Context,
+        convId: String,
+        uri: Uri,
+        mimeHint: String?,
+        replyToMessage: ChatMessage? = null,
+        releasePermission: () -> Unit = {}
+    ) {
+        val user = currentUser.value ?: run {
+            releasePermission()
+            return
+        }
+        viewModelScope.launch {
+            val capturedRes = try {
+                SharedMediaCloudSync.captureUriToTempFileAsync(context, uri, mimeHint)
+            } finally {
+                try {
+                    releasePermission()
+                } catch (_: Exception) {
+                }
+            }
+            val captured = capturedRes.getOrElse { err ->
+                _snackbarMessage.value = err.message ?: "Không đọc được GIF/Sticker từ bàn phím"
+                return@launch
+            }
+            val uploadRes = SharedMediaCloudSync.prepareAndUploadMedia(
+                context = context,
+                captured = captured,
+                uploaderUid = user.uid,
+                uploadToCloud = repository.isCloudMode,
+                onLargeUploadStart = {
+                    _snackbarMessage.value = "Đang tải GIF/Sticker lên đồng bộ..."
+                }
+            )
+            uploadRes.onSuccess { readyUrl ->
+                val msgType = when {
+                    captured.ext == "gif" -> MessageType.GIF
+                    captured.ext == "webp" && captured.isAnimated -> MessageType.GIF
+                    captured.ext == "webp" || captured.ext == "png" -> MessageType.STICKER
+                    else -> MessageType.IMAGE
+                }
+                repository.sendMessage(
+                    conversationId = convId,
+                    sender = user,
+                    type = msgType,
+                    text = if (msgType == MessageType.GIF) "GIF" else "",
+                    mediaUrl = readyUrl,
+                    stickerEmoji = "",
+                    stickerLabel = if (msgType == MessageType.STICKER) "Sticker" else "",
+                    attachedTrack = null,
+                    replyToMessage = replyToMessage
+                )
+            }.onFailure { err ->
+                _snackbarMessage.value = err.message ?: "Không thể gửi GIF/Sticker từ bàn phím"
             }
         }
     }
