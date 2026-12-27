@@ -30,7 +30,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import com.google.samples.latte.ui.theme.LocalMotionProfile
+import com.google.samples.latte.ui.theme.expressivePressScale
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -117,7 +121,10 @@ fun FeedScreen(
         ) {
             // Ô tạo bài viết nhanh kiểu Google+ / Material You
             item(key = "quick_composer", contentType = "composer") {
+                val composerInteraction = remember { MutableInteractionSource() }
                 Card(
+                    interactionSource = composerInteraction,
+                    modifier = Modifier.expressivePressScale(composerInteraction, pressedScale = 0.982f),
                     onClick = { showComposerSheet = true },
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(
@@ -306,6 +313,7 @@ private fun FeedPostCard(
     onPlayTrack: (MusicTrack) -> Unit
 ) {
     val motion = LocalMotionProfile.current
+    val haptics = LocalHapticFeedback.current
     val heartScale by animateFloatAsState(
         targetValue = if (isLiked) 1.18f else 1.0f,
         animationSpec = motion.iconScaleSpring(),
@@ -446,7 +454,7 @@ private fun FeedPostCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onLikeClick) {
+                TextButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onLikeClick() }) {
                     Icon(
                         imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = "Yêu thích",

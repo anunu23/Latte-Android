@@ -7,7 +7,15 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
+import com.google.samples.latte.ui.theme.expressivePressScale
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.google.samples.latte.ui.theme.LocalMotionProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -152,19 +160,35 @@ fun ChatScreen(
         conversations.find { it.id == activeConversationId }
     }
     val motion = LocalMotionProfile.current
+    val haptics = LocalHapticFeedback.current
+    val roomScope = rememberCoroutineScope()
+    var roomAnimJob by remember { mutableStateOf<Job?>(null) }
+    var animTargetConvId by remember { mutableStateOf(selectedConv?.id) }
     val roomProgress = remember { Animatable(if (selectedConv != null) 1f else 0f, visibilityThreshold = 0.002f) }
     var retainedConv by remember { mutableStateOf(selectedConv) }
     var isPredictiveBacking by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedConv?.id) {
-        if (selectedConv != null) {
-            retainedConv = selectedConv
+        val nextId = selectedConv?.id
+        if (nextId != null) {
+            if (nextId != animTargetConvId) {
+                animTargetConvId = nextId
+                retainedConv = selectedConv
+                isPredictiveBacking = false
+                roomAnimJob?.cancel()
+                roomAnimJob = roomScope.launch {
+                    if (roomProgress.value <= 0.05f) roomProgress.snapTo(0f)
+                    roomProgress.animateTo(1f, motion.drillInSpec())
+                }
+            }
+        } else if (retainedConv != null && animTargetConvId != null) {
+            animTargetConvId = null
             isPredictiveBacking = false
-            roomProgress.animateTo(1f, motion.drillInSpec())
-        } else if (retainedConv != null) {
-            isPredictiveBacking = false
-            roomProgress.animateTo(0f, motion.drillOutSpec())
-            retainedConv = null
+            roomAnimJob?.cancel()
+            roomAnimJob = roomScope.launch {
+                roomProgress.animateTo(0f, motion.drillOutSpec())
+                retainedConv = null
+            }
         }
     }
 
@@ -212,8 +236,20 @@ fun ChatScreen(
                 conversations = conversations,
                 syncRooms = syncRooms,
                 bottomBarInset = bottomBarInset,
-                onOpenConversation = {
-                    if (isListInteractive) onSelectConversation(it)
+                onOpenConversation = { conv ->
+                    if (isListInteractive) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        animTargetConvId = conv.id
+                        retainedConv = conv
+                        isPredictiveBacking = false
+                        roomAnimJob?.cancel()
+                        // Khởi chạy ngay trong callback nhấn (UNDISPATCHED) để khung chat trượt ra ngay không chờ LaunchedEffect
+                        roomAnimJob = roomScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            if (roomProgress.value <= 0.05f) roomProgress.snapTo(0f)
+                            roomProgress.animateTo(1f, motion.drillInSpec())
+                        }
+                        onSelectConversation(conv)
+                    }
                 }
             )
         }
@@ -240,7 +276,7 @@ fun ChatScreen(
                         scaleX = dragScale
                         scaleY = dragScale
                         alpha = if (selectedConv != null && !isPredictiveBacking) {
-                            (0.35f + 0.65f * p).coerceIn(0f, 1f)
+                            (0.82f + 0.18f * p).coerceIn(0f, 1f)
                         } else {
                             (p * 1.15f).coerceIn(0f, 1f)
                         }
@@ -326,8 +362,12 @@ private fun ConversationListView(
                 contentType = { _, _ -> "conversation" }
             ) { _, conv ->
                 val activeRoom = syncRooms[conv.syncRoomId]
+                val cardInteraction = remember { MutableInteractionSource() }
                 Card(
-                    modifier = Modifier.animateItem(),
+                    interactionSource = cardInteraction,
+                    modifier = Modifier
+                        .animateItem()
+                        .expressivePressScale(cardInteraction, pressedScale = 0.972f),
                     onClick = { onOpenConversation(conv) },
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(

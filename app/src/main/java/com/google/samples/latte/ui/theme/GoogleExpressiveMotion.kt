@@ -73,8 +73,8 @@ data class MotionProfile(
     val drillParallaxFraction: Float = 0.06f,
     val drillDurationInMs: Int = 220,
     val drillDurationOutMs: Int = 185,
-    val fadeInMs: Int = 140,
-    val fadeOutMs: Int = 90,
+    val fadeInMs: Int = 120,
+    val fadeOutMs: Int = 75,
     val tabStiffness: Float = 620f,
     val tabDamping: Float = 0.96f,
     val drillStiffness: Float = 600f,
@@ -150,8 +150,8 @@ data class MotionProfile(
                 drillParallaxFraction = 0.075f,
                 drillDurationInMs = 215,
                 drillDurationOutMs = 175,
-                fadeInMs = 140,
-                fadeOutMs = 85,
+                fadeInMs = 105,
+                fadeOutMs = 60,
                 tabStiffness = 780f,
                 tabDamping = 0.96f,
                 drillStiffness = 720f,
@@ -170,8 +170,8 @@ data class MotionProfile(
                 drillParallaxFraction = 0.065f,
                 drillDurationInMs = 220,
                 drillDurationOutMs = 180,
-                fadeInMs = 150,
-                fadeOutMs = 95,
+                fadeInMs = 115,
+                fadeOutMs = 70,
                 tabStiffness = 640f,
                 tabDamping = 0.95f,
                 drillStiffness = 600f,
@@ -441,18 +441,24 @@ fun Modifier.expressiveItemEntrance(index: Int = 0): Modifier = composed {
     }
 }
 
+@Composable
 fun Modifier.expressivePressScale(
     interactionSource: InteractionSource,
-    pressedScale: Float = 0.972f
-): Modifier = composed {
+    pressedScale: Float = 0.968f
+): Modifier {
     val isPressed by interactionSource.collectIsPressedAsState()
     val motion = LocalMotionProfile.current
+    // Nhấn xuống phản hồi ngay (50ms) để loại bỏ cảm giác trễ; nhả tay bung nhẹ bằng lò xo khớp Hz
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = motion.iconScaleSpring(),
+        animationSpec = if (isPressed) {
+            tween(durationMillis = 50, easing = CrispOutEasing)
+        } else {
+            motion.iconScaleSpring()
+        },
         label = "press_scale"
     )
-    this.graphicsLayer {
+    return this.graphicsLayer {
         scaleX = scale
         scaleY = scale
     }

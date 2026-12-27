@@ -23,7 +23,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
+import com.google.samples.latte.ui.theme.expressivePressScale
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -237,20 +241,32 @@ private fun ListeningBoxGridCard(
     val isWaitingForStranger = box.guest == null
     val isUserInside = box.host.uid == currentUserUid || box.guest?.uid == currentUserUid
     val isFullForOthers = !isWaitingForStranger && !isUserInside
+    val haptics = LocalHapticFeedback.current
+    val cardInteraction = remember { MutableInteractionSource() }
 
     Card(
+        enabled = !isFullForOthers,
+        interactionSource = cardInteraction,
         onClick = {
-            if (!isFullForOthers) onClick()
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
         },
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isUserInside)
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
             else
-                MaterialTheme.colorScheme.surfaceContainerLow
+                MaterialTheme.colorScheme.surfaceContainerLow,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = if (!isFullForOthers) {
+            Modifier
+                .fillMaxWidth()
+                .expressivePressScale(cardInteraction, pressedScale = 0.968f)
+        } else {
+            Modifier.fillMaxWidth()
+        }
     ) {
         Column(
             modifier = Modifier

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-debug-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -25,12 +25,12 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
+      - name: Build Fast Release APK (Non-Debuggable, No Minify)
         run: |
           if [ -f "settings.gradle.kts" ]; then
-            gradle assembleDebug --stacktrace
+            gradle assembleRelease --stacktrace
           elif [ -f "Latte-Android/settings.gradle.kts" ]; then
-            cd Latte-Android && gradle assembleDebug --stacktrace
+            cd Latte-Android && gradle assembleRelease --stacktrace
           else
             echo "Could not locate settings.gradle.kts" && exit 1
           fi
@@ -38,5 +38,5 @@ jobs:
       - name: Upload Compiled APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Latte-Debug-APK
-          path: "**/app/build/outputs/apk/debug/app-debug.apk"
+          name: Latte-Release-APK
+          path: "**/app/build/outputs/apk/release/app-release.apk"

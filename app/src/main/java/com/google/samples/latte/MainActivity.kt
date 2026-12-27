@@ -20,6 +20,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.google.samples.latte.ui.theme.CrispOutEasing
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -338,7 +350,10 @@ fun LatteAppRoot(vm: MainViewModel) {
                 )
             }
 
-            // Giữ lại các tab đã mở trong bộ nhớ để chuyển tab tức thì ở 120Hz không tạo lại danh sách
+            // Giữ lại các tab đã mở + khởi động sớm tab còn lại lúc rảnh để ngay cả lần bấm đầu cũng phản hồi tức thì
+            val haptics = LocalHapticFeedback.current
+            val tabScope = rememberCoroutineScope()
+            var tabAnimJob by remember { mutableStateOf<Job?>(null) }
             var previousTab by remember { mutableStateOf<MainTab?>(null) }
             var lastSettledTab by remember { mutableStateOf(currentTab) }
             var tabDirection by remember { mutableIntStateOf(1) }
@@ -347,19 +362,34 @@ fun LatteAppRoot(vm: MainViewModel) {
             var visitedChat by rememberSaveable { mutableStateOf(currentTab == MainTab.CHAT) }
             var visitedConnect by rememberSaveable { mutableStateOf(currentTab == MainTab.CONNECT) }
 
-            LaunchedEffect(currentTab) {
-                when (currentTab) {
+            // Làm ấm cây Compose của 2 tab còn lại sau khung hình đầu (unplaced -> không vẽ, không tốn mạng tải ảnh)
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                delay(180L)
+                visitedFeed = true
+                visitedChat = true
+                visitedConnect = true
+            }
+
+            // Chuyển tab đồng bộ ngay trong callback nhấn (UNDISPATCHED) để bỏ hẳn độ trễ 1-2 frame qua LaunchedEffect
+            val switchToTab: (MainTab) -> Unit = { target ->
+                when (target) {
                     MainTab.FEED -> visitedFeed = true
                     MainTab.CHAT -> visitedChat = true
                     MainTab.CONNECT -> visitedConnect = true
                 }
-                if (currentTab != lastSettledTab) {
-                    previousTab = lastSettledTab
-                    tabDirection = if (currentTab.ordinal >= lastSettledTab.ordinal) 1 else -1
-                    lastSettledTab = currentTab
-                    tabProgress.snapTo(0f)
-                    tabProgress.animateTo(1f, motion.tabTransitionSpec())
-                    previousTab = null
+                if (target != currentTab) {
+                    val prev = currentTab
+                    previousTab = prev
+                    tabDirection = if (target.ordinal >= prev.ordinal) 1 else -1
+                    lastSettledTab = target
+                    currentTab = target
+                    tabAnimJob?.cancel()
+                    tabAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        tabProgress.snapTo(0f)
+                        tabProgress.animateTo(1f, motion.tabTransitionSpec())
+                        previousTab = null
+                    }
                 }
             }
 
@@ -401,7 +431,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                                             .padding(horizontal = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        IconButton(onClick = { activeChatConvId = null }) {
+                                        IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); activeChatConvId = null }) {
                                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
                                         }
                                         UserAvatar(user = detailConv.partner, size = 40.dp, showOnlineBadge = true)
@@ -577,7 +607,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                                 if (isCurrent) {
                                     val inv = 1f - p
                                     translationX = activeDirection * shiftPx * inv
-                                    alpha = (0.32f + 0.68f * p).coerceIn(0f, 1f)
+                                    alpha = (0.78f + 0.22f * p).coerceIn(0f, 1f)
                                     val s = 1f - motion.tabScaleDelta * inv
                                     scaleX = s
                                     scaleY = s
@@ -710,8 +740,8 @@ fun LatteAppRoot(vm: MainViewModel) {
                                 },
                                 onStartDirectChatWithStranger = { partner ->
                                     val conv = vm.repository.startOrOpenDirectChat(partner)
-                                    currentTab = MainTab.CHAT
                                     activeChatConvId = conv.id
+                                    switchToTab(MainTab.CHAT)
                                 },
                                 bottomBarInset = overlayBottomBarInset
                             )
@@ -741,16 +771,29 @@ fun LatteAppRoot(vm: MainViewModel) {
                         NavigationBar {
                             MainTab.entries.forEach { tab ->
                                 val selected = currentTab == tab
+                                val itemInteraction = remember { MutableInteractionSource() }
+                                val isPressed by itemInteraction.collectIsPressedAsState()
+                                val targetScale = when {
+                                    isPressed -> 0.90f
+                                    selected -> 1.07f
+                                    else -> 1.0f
+                                }
                                 val iconScale by animateFloatAsState(
-                                    targetValue = if (selected) 1.07f else 1.0f,
-                                    animationSpec = motion.iconScaleSpring(),
+                                    targetValue = targetScale,
+                                    animationSpec = if (isPressed) {
+                                        tween(durationMillis = 45, easing = CrispOutEasing)
+                                    } else {
+                                        motion.iconScaleSpring()
+                                    },
                                     label = "nav_icon_bounce"
                                 )
                                 NavigationBarItem(
                                     selected = selected,
+                                    interactionSource = itemInteraction,
                                     onClick = {
-                                        currentTab = tab
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         if (tab != MainTab.CHAT) activeChatConvId = null
+                                        switchToTab(tab)
                                     },
                                     icon = {
                                         Box(
