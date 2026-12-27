@@ -107,6 +107,7 @@ import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.theme.expressivePressScale
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import com.google.samples.latte.util.SearchUtils
+import com.google.samples.latte.util.TimeFormatters
 import kotlinx.coroutines.delay
 
 private enum class ProfilePostFilter(val label: String) {
@@ -593,6 +594,17 @@ fun ProfileScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (!isOwnProfile) {
+                        Text(
+                            text = if (profileUser.isOnline) {
+                                "Đang hoạt động"
+                            } else {
+                                TimeFormatters.lastSeenVi(profileUser.lastSeenEpochMs)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (profileUser.isOnline) Color(0xFF1E8E3E) else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (profileUser.bio.isNotBlank()) {

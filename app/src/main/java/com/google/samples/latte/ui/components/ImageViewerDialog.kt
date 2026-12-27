@@ -77,6 +77,7 @@ import coil.compose.SubcomposeAsyncImage
 import com.google.samples.latte.ui.theme.LocalMotionProfile
 import android.widget.Toast
 import com.google.samples.latte.ui.theme.MorphingContainerShape
+import com.google.samples.latte.util.LocalMediaVault
 import com.google.samples.latte.util.SharedMediaCloudSync
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -302,7 +303,7 @@ fun ImageViewerDialog(
                     IconButton(
                         onClick = {
                             val rawUrl = currentItem.url
-                            if (SharedMediaCloudSync.isSharedMediaUri(rawUrl) || rawUrl.startsWith("data:image/", ignoreCase = true)) {
+                            if (SharedMediaCloudSync.isSharedMediaUri(rawUrl) || LocalMediaVault.isVaultUri(rawUrl) || rawUrl.startsWith("data:image/", ignoreCase = true)) {
                                 Toast.makeText(context, "Ảnh/GIF nội bộ trong cuộc trò chuyện hiện chỉ xem trực tiếp trên Latte.", Toast.LENGTH_SHORT).show()
                                 return@IconButton
                             }

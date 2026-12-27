@@ -163,12 +163,13 @@ object MessageNotificationHelper {
     ) {
         val notifId = notificationIdFor(conversation.id)
         val partner = conversation.partner
+        val convTitle = conversation.displayTitle()
 
         val partnerIcon = partnerAvatar?.let { IconCompat.createWithBitmap(it) }
         val partnerPerson = Person.Builder()
             .setKey(partner.uid.ifBlank { conversation.id })
-            .setName(partner.displayName.ifBlank { "Người dùng Latte" })
-            .apply { if (partnerIcon != null) setIcon(partnerIcon) }
+            .setName(convTitle)
+            .apply { if (!conversation.isGroup && partnerIcon != null) setIcon(partnerIcon) }
             .build()
 
         val selfPerson = Person.Builder()
@@ -177,18 +178,33 @@ object MessageNotificationHelper {
             .build()
 
         val style = NotificationCompat.MessagingStyle(selfPerson)
-            .setGroupConversation(false)
+            .setGroupConversation(conversation.isGroup)
+            .apply {
+                if (conversation.isGroup) {
+                    setConversationTitle(convTitle)
+                }
+            }
 
         val messagesToShow = recentMessages.takeLast(5)
         if (messagesToShow.isEmpty()) {
             style.addMessage(conversation.lastMessagePreview, System.currentTimeMillis(), partnerPerson)
         } else {
             messagesToShow.forEach { msg ->
-                val isFromPartner = msg.sender.uid != selfUser.uid
+                val isFromOther = msg.sender.uid != selfUser.uid
+                val msgPerson = if (!isFromOther) {
+                    null
+                } else if (conversation.isGroup) {
+                    Person.Builder()
+                        .setKey(msg.sender.uid.ifBlank { "other" })
+                        .setName(conversation.effectiveNameFor(msg.sender.uid, msg.sender.displayName))
+                        .build()
+                } else {
+                    partnerPerson
+                }
                 style.addMessage(
                     formatMessagePreview(msg),
                     msg.createdAtEpochMs,
-                    if (isFromPartner) partnerPerson else null
+                    msgPerson
                 )
             }
         }
@@ -211,7 +227,7 @@ object MessageNotificationHelper {
 
         // 2. Intent Trả lời trực tiếp bằng RemoteInput (BẮT BUỘC explicit Intent + FLAG_MUTABLE trên Android 12–15)
         val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
-            .setLabel("Trả lời ${partner.displayName}...")
+            .setLabel("Trả lời $convTitle...")
             .build()
 
         val replyIntent = Intent(context, MessageNotificationReceiver::class.java).apply {
@@ -251,7 +267,7 @@ object MessageNotificationHelper {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_latte_logo)
-            .setContentTitle(partner.displayName)
+            .setContentTitle(convTitle)
             .setContentText(latestSummary)
             .setStyle(style)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

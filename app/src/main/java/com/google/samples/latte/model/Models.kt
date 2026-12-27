@@ -64,6 +64,7 @@ data class UserProfile(
     val birthDate: String = "",
     val hobbies: List<String> = emptyList(),
     val isOnline: Boolean = true,
+    val lastSeenEpochMs: Long = 0L,
     val nowListeningTitle: String? = null
 )
 
@@ -187,14 +188,42 @@ data class ChatConversation(
     val lastMessagePreview: String = "",
     val lastUpdatedEpochMs: Long = System.currentTimeMillis(),
     val unreadCount: Int = 0,
-    val syncRoomId: String = ""
-)
+    val syncRoomId: String = "",
+    val isGroup: Boolean = false,
+    val groupName: String = "",
+    val groupAvatarUrl: String = "",
+    val memberUids: List<String> = emptyList(),
+    val adminUid: String = "",
+    val themeColorHex: Long = 0L,
+    val nicknamesByUid: Map<String, String> = emptyMap()
+) {
+    fun displayTitle(meta: ConversationMetaState? = null): String {
+        if (isGroup) {
+            return meta?.groupName?.takeIf { it.isNotBlank() }
+                ?: groupName.ifBlank { "Nhóm trò chuyện" }
+        }
+        val nick = meta?.nicknamesByUid?.get(partner.uid)?.takeIf { it.isNotBlank() }
+            ?: nicknamesByUid[partner.uid]?.takeIf { it.isNotBlank() }
+        return nick ?: partner.displayName.ifBlank { "Người dùng Latte" }
+    }
+
+    fun effectiveNameFor(uid: String, fallbackName: String, meta: ConversationMetaState? = null): String {
+        val nick = meta?.nicknamesByUid?.get(uid)?.takeIf { it.isNotBlank() }
+            ?: nicknamesByUid[uid]?.takeIf { it.isNotBlank() }
+        return nick ?: fallbackName.ifBlank { "Người dùng Latte" }
+    }
+}
 
 @Serializable
 data class ConversationMetaState(
     val typingByUid: Map<String, Boolean> = emptyMap(),
     val deliveredAtByUid: Map<String, Long> = emptyMap(),
-    val seenAtByUid: Map<String, Long> = emptyMap()
+    val seenAtByUid: Map<String, Long> = emptyMap(),
+    val nicknamesByUid: Map<String, String> = emptyMap(),
+    val themeColorHex: Long = 0L,
+    val groupName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val adminUid: String = ""
 )
 
 /**

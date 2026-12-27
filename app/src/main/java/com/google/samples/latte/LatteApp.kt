@@ -15,6 +15,7 @@ import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.notification.ActivityNotificationHelper
 import com.google.samples.latte.notification.MessageNotificationHelper
 import com.google.samples.latte.util.DataUriFetcher
+import com.google.samples.latte.util.VaultMediaFetcher
 
 class LatteApp : Application(), ImageLoaderFactory {
 
@@ -110,6 +111,8 @@ class LatteApp : Application(), ImageLoaderFactory {
                 } else {
                     add(GifDecoder.Factory())
                 }
+                add(VaultMediaFetcher.UriFactory(this@LatteApp))
+                add(VaultMediaFetcher.StringFactory(this@LatteApp))
                 add(DataUriFetcher.UriFactory())
                 add(DataUriFetcher.StringFactory())
                 add(VideoFrameDecoder.Factory())

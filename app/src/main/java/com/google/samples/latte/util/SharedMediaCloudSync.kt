@@ -1,7 +1,11 @@
 package com.google.samples.latte.util
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import com.google.firebase.FirebaseApp
 import com.google.firebase.database.FirebaseDatabase
@@ -9,12 +13,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class CapturedKeyboardMedia(
     val tempFile: File,
@@ -24,21 +29,16 @@ data class CapturedKeyboardMedia(
     val sizeBytes: Long
 )
 
-/**
- * Đồng bộ GIF / Sticker / Emoji Kitchen dán từ bàn phím Android (Gboard, Samsung, OPPO, SwiftKey...)
- * hoặc clipboard trên gói Firebase Spark (không cần API key & không cần Firebase Storage):
- * - Tệp nhỏ (<= 320 KB): mã hoá inline data:image/<ext>;base64,... gửi thẳng trong tin nhắn (chạy ngay
- *   không cần đổi Firebase Rules).
- * - Tệp lớn (320 KB .. 4 MB): chia nhỏ mảnh Base64 vào nhánh `shared_media/$mediaId` và cache xuống
- *   `cacheDir/latte_shared_media/` để phát động mượt mà bằng Coil ImageDecoderDecoder / GifDecoder.
- */
 object SharedMediaCloudSync {
 
     const val URI_SCHEME = "latte-media://"
-    const val INLINE_MAX_BYTES = 320 * 1024 // 320 KB raw ~ 426 KB Base64
     const val MAX_MEDIA_FILE_BYTES = 4L * 1024L * 1024L // 4 MB
-    private const val CHUNK_SIZE_BYTES = 180 * 1024 // 180 KB raw ~ 240 KB Base64 / chunk
+    const val RELAY_EXPIRE_AFTER_MS = 7L * 24L * 60L * 60L * 1000L // 7 ngày
+    const val CLEARED_MARKER = "CLEARED_LOCALLY"
+
+    private const val CHUNK_SIZE_BYTES = 180 * 1024
     private const val CACHE_DIR_NAME = "latte_shared_media"
+    private const val RELAY_PREFS = "latte_shared_media_relay_prefs"
     private const val DEFAULT_RTDB_URL =
         "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"
 
@@ -46,22 +46,37 @@ object SharedMediaCloudSync {
         url.trim().startsWith(URI_SCHEME, ignoreCase = true)
 
     private fun safeFileName(raw: String): String =
-        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "media.gif" }
+        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "media.jpg" }
 
-    private fun mediaIdFromUri(url: String): String {
+    fun mediaIdFromUri(url: String): String {
         val withoutScheme = url.trim().removePrefix(URI_SCHEME)
         return safeFileName(withoutScheme.substringBefore('.'))
+    }
+
+    fun extFromUri(url: String): String {
+        val withoutScheme = url.trim().removePrefix(URI_SCHEME)
+        val dot = withoutScheme.lastIndexOf('.')
+        return if (dot > 0 && dot < withoutScheme.lastIndex) {
+            withoutScheme.substring(dot + 1).lowercase(Locale.ROOT)
+        } else {
+            "jpg"
+        }
+    }
+
+    fun inferCategory(rawUrl: String): VaultCategory {
+        val id = mediaIdFromUri(rawUrl).lowercase(Locale.ROOT)
+        val ext = extFromUri(rawUrl)
+        return when {
+            id.startsWith("stk_") -> VaultCategory.STICKERS
+            id.startsWith("gif_") || ext == "gif" -> VaultCategory.GIFS
+            else -> VaultCategory.IMAGES
+        }
     }
 
     private fun cacheDir(context: Context): File {
         val dir = File(context.applicationContext.cacheDir, CACHE_DIR_NAME)
         if (!dir.exists()) dir.mkdirs()
         return dir
-    }
-
-    fun localCacheFile(context: Context, sharedUri: String): File {
-        val fileName = safeFileName(sharedUri.trim().removePrefix(URI_SCHEME))
-        return File(cacheDir(context), fileName)
     }
 
     private fun getDatabase(context: Context): FirebaseDatabase? {
@@ -80,13 +95,8 @@ object SharedMediaCloudSync {
         }
     }
 
-    /**
-     * Nhận diện chính xác định dạng (GIF / WebP động / WebP tĩnh / PNG / JPEG) bằng magic bytes
-     * để không bị phụ thuộc vào MIME type sai lệch giữa các bàn phím hãng (Gboard, Samsung, OPPO...).
-     */
     fun sniffMediaHeader(header: ByteArray, hintMime: String?): Triple<String, String, Boolean> {
         val len = header.size
-        // GIF87a / GIF89a
         if (len >= 6 &&
             header[0] == 'G'.code.toByte() &&
             header[1] == 'I'.code.toByte() &&
@@ -94,7 +104,6 @@ object SharedMediaCloudSync {
         ) {
             return Triple("gif", "image/gif", true)
         }
-        // WebP: RIFF....WEBP
         if (len >= 12 &&
             header[0] == 'R'.code.toByte() &&
             header[1] == 'I'.code.toByte() &&
@@ -109,7 +118,6 @@ object SharedMediaCloudSync {
                 containsFourCc(header, 12, len, "ANMF")
             return Triple("webp", "image/webp", animated)
         }
-        // PNG: 89 50 4E 47 0D 0A 1A 0A
         if (len >= 8 &&
             (header[0].toInt() and 0xFF) == 0x89 &&
             (header[1].toInt() and 0xFF) == 0x50 &&
@@ -118,7 +126,6 @@ object SharedMediaCloudSync {
         ) {
             return Triple("png", "image/png", false)
         }
-        // JPEG: FF D8 FF
         if (len >= 3 &&
             (header[0].toInt() and 0xFF) == 0xFF &&
             (header[1].toInt() and 0xFF) == 0xD8 &&
@@ -126,7 +133,6 @@ object SharedMediaCloudSync {
         ) {
             return Triple("jpg", "image/jpeg", false)
         }
-
         val norm = hintMime.orEmpty().lowercase(Locale.ROOT)
         return when {
             norm.contains("gif") -> Triple("gif", "image/gif", true)
@@ -159,9 +165,6 @@ object SharedMediaCloudSync {
         captureUriToTempFile(context, uri, mimeHint)
     }
 
-    /**
-     * Đọc ngay tệp từ URI bàn phím / clipboard sang tệp đệm cục bộ trước khi bàn phím thu hồi quyền.
-     */
     fun captureUriToTempFile(
         context: Context,
         uri: Uri,
@@ -224,189 +227,298 @@ object SharedMediaCloudSync {
         }
     }
 
-    /**
-     * Trả về URL media sẵn sàng gửi trong tin nhắn:
-     * - Offline/Demo: `file://...`
-     * - Cloud <= 320 KB: `data:image/<ext>;base64,...` (inline, không cần thêm Firebase Rules)
-     * - Cloud > 320 KB .. 4 MB: `latte-media://<id>.<ext>` (chunked RTDB nhánh `shared_media/$mediaId`)
-     */
-    suspend fun prepareAndUploadMedia(
+    suspend fun compressChatImageToWebpBytes(context: Context, uri: Uri, maxDimPx: Int = 960, quality: Int = 74): ByteArray? =
+        withContext(Dispatchers.IO) {
+            try {
+                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val src = ImageDecoder.createSource(context.contentResolver, uri)
+                    ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        val largest = max(info.size.width, info.size.height)
+                        if (largest > maxDimPx && largest > 0) {
+                            val s = maxDimPx.toFloat() / largest.toFloat()
+                            decoder.setTargetSize(
+                                (info.size.width * s).roundToInt().coerceAtLeast(1),
+                                (info.size.height * s).roundToInt().coerceAtLeast(1)
+                            )
+                        }
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                } else {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    var inSample = 1
+                    val largest = max(bounds.outWidth, bounds.outHeight)
+                    while (largest / inSample > maxDimPx * 2) inSample *= 2
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = inSample })
+                    }
+                } ?: return@withContext null
+
+                val largest = max(bitmap.width, bitmap.height)
+                val scaled = if (largest > maxDimPx && largest > 0) {
+                    val s = maxDimPx.toFloat() / largest.toFloat()
+                    Bitmap.createScaledBitmap(
+                        bitmap,
+                        (bitmap.width * s).roundToInt().coerceAtLeast(1),
+                        (bitmap.height * s).roundToInt().coerceAtLeast(1),
+                        true
+                    )
+                } else bitmap
+
+                val baos = ByteArrayOutputStream()
+                val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                scaled.compress(fmt, quality, baos)
+                var bytes = baos.toByteArray()
+                if (bytes.isEmpty()) {
+                    baos.reset()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+                    bytes = baos.toByteArray()
+                }
+                if (scaled !== bitmap) scaled.recycle()
+                bitmap.recycle()
+                bytes
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun saveAndRelayBytes(
         context: Context,
-        captured: CapturedKeyboardMedia,
+        plainBytes: ByteArray,
+        ext: String,
+        mimeType: String,
+        category: VaultCategory,
         uploaderUid: String,
+        recipientUids: List<String>,
         uploadToCloud: Boolean,
         onLargeUploadStart: () -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
-        val mediaId = "med_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
-        val sharedUri = "$URI_SCHEME$mediaId.${captured.ext}"
-        val destFile = localCacheFile(appCtx, sharedUri)
+        val prefix = when (category) {
+            VaultCategory.IMAGES -> "img"
+            VaultCategory.GIFS -> "gif"
+            VaultCategory.STICKERS -> "stk"
+        }
+        val cleanExt = ext.lowercase(Locale.ROOT).takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif") } ?: "webp"
+        val mediaId = "${prefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+        val sharedUri = "$URI_SCHEME$mediaId.$cleanExt"
 
-        if (!uploadToCloud) {
-            return@withContext try {
-                if (!captured.tempFile.renameTo(destFile)) {
-                    captured.tempFile.copyTo(destFile, overwrite = true)
-                    captured.tempFile.delete()
-                }
-                Result.success(Uri.fromFile(destFile).toString())
-            } catch (e: Exception) {
-                captured.tempFile.delete()
-                Result.failure(IllegalStateException("Không lưu được GIF/Sticker: ${e.message ?: "lỗi"}"))
-            }
+        LocalMediaVault.saveEncrypted(appCtx, category, mediaId, cleanExt, plainBytes)
+            .getOrElse { return@withContext Result.failure(it) }
+
+        val recipients = recipientUids.filter { it.isNotBlank() && it != uploaderUid }.distinct()
+        if (!uploadToCloud || recipients.isEmpty()) {
+            return@withContext Result.success(sharedUri)
         }
 
-        // Nhánh 1: inline Base64 cho Sticker, Emoji Kitchen và GIF nhẹ (<= 320 KB)
-        if (captured.sizeBytes <= INLINE_MAX_BYTES.toLong()) {
-            return@withContext try {
-                val bytes = captured.tempFile.readBytes()
-                captured.tempFile.delete()
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                Result.success("data:${captured.mimeType};base64,$b64")
-            } catch (e: Exception) {
-                captured.tempFile.delete()
-                Result.failure(IllegalStateException("Không mã hoá được GIF/Sticker: ${e.message ?: "lỗi"}"))
-            }
-        }
+        val db = getDatabase(appCtx)
+            ?: return@withContext Result.failure(IllegalStateException("Chưa kết nối Firebase Realtime Database."))
 
-        // Nhánh 2: chia nhỏ mảnh Base64 cho GIF/Sticker lớn (> 320 KB .. 4 MB)
-        onLargeUploadStart()
-        try {
-            if (!captured.tempFile.renameTo(destFile)) {
-                captured.tempFile.copyTo(destFile, overwrite = true)
-                captured.tempFile.delete()
-            }
-        } catch (e: Exception) {
-            captured.tempFile.delete()
-            return@withContext Result.failure(IllegalStateException("Không lưu được tệp đệm: ${e.message ?: "lỗi"}"))
-        }
-
-        val db = getDatabase(appCtx) ?: run {
-            destFile.delete()
-            return@withContext Result.failure(IllegalStateException("Chưa kết nối Firebase Realtime Database."))
+        if (plainBytes.size > 320 * 1024) {
+            onLargeUploadStart()
         }
 
         val ref = db.getReference("shared_media/$mediaId")
-        val totalChunks = ((captured.sizeBytes + CHUNK_SIZE_BYTES - 1L) / CHUNK_SIZE_BYTES).toInt().coerceAtLeast(1)
+        val totalChunks = ((plainBytes.size + CHUNK_SIZE_BYTES - 1) / CHUNK_SIZE_BYTES).coerceAtLeast(1)
+        val now = System.currentTimeMillis()
+        val expiresAt = now + RELAY_EXPIRE_AFTER_MS
 
         try {
             ref.child("meta").setValue(
                 mapOf(
                     "mediaId" to mediaId,
-                    "ext" to captured.ext,
-                    "mimeType" to captured.mimeType,
-                    "sizeBytes" to captured.sizeBytes,
+                    "category" to category.folder,
+                    "ext" to cleanExt,
+                    "mimeType" to mimeType,
+                    "sizeBytes" to plainBytes.size.toLong(),
                     "totalChunks" to totalChunks,
                     "uploaderUid" to uploaderUid,
+                    "recipients" to recipients.associateWith { true },
                     "ready" to false,
-                    "createdAtEpochMs" to System.currentTimeMillis()
+                    "createdAtEpochMs" to now,
+                    "expiresAtEpochMs" to expiresAt
                 )
             ).await()
 
-            FileInputStream(destFile).use { fis ->
-                val chunkBuf = ByteArray(CHUNK_SIZE_BYTES)
-                var idx = 0
-                while (idx < totalChunks) {
-                    var offset = 0
-                    while (offset < CHUNK_SIZE_BYTES) {
-                        val read = fis.read(chunkBuf, offset, CHUNK_SIZE_BYTES - offset)
-                        if (read <= 0) break
-                        offset += read
-                    }
-                    if (offset <= 0) break
-                    val payloadBytes = if (offset == chunkBuf.size) chunkBuf else chunkBuf.copyOf(offset)
-                    val b64 = Base64.encodeToString(payloadBytes, Base64.NO_WRAP)
-                    ref.child("chunks/$idx").setValue(b64).await()
-                    idx++
-                }
+            var idx = 0
+            while (idx < totalChunks) {
+                val start = idx * CHUNK_SIZE_BYTES
+                val end = minOf(plainBytes.size, start + CHUNK_SIZE_BYTES)
+                val slice = plainBytes.copyOfRange(start, end)
+                val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                ref.child("chunks/$idx").setValue(b64).await()
+                idx++
             }
 
             ref.child("meta/ready").setValue(true).await()
+            recordRelayExpiry(appCtx, mediaId, expiresAt)
             Result.success(sharedUri)
         } catch (e: Exception) {
             try {
                 ref.removeValue()
             } catch (_: Exception) {
             }
-            destFile.delete()
             val rawMsg = e.message.orEmpty()
             val friendly = if (rawMsg.contains("Permission denied", ignoreCase = true)) {
-                "Firebase chặn quyền tải GIF lớn (>320 KB) lên shared_media — hãy Publish bộ Rules mới trên Firebase Console!"
+                "Firebase chặn quyền tải media lên shared_media — hãy Publish bộ Rules mới trên Firebase Console!"
             } else {
-                "Không tải được GIF/Sticker lên Firebase: ${rawMsg.ifBlank { "lỗi mạng" }}"
+                "Không tải được media lên trung chuyển Firebase: ${rawMsg.ifBlank { "lỗi mạng" }}"
             }
             Result.failure(IllegalStateException(friendly))
         }
     }
 
-    suspend fun resolvePlayableUri(
+    suspend fun prepareAndUploadMedia(
         context: Context,
-        rawUrl: String
-    ): Result<Uri> = withContext(Dispatchers.IO) {
+        captured: CapturedKeyboardMedia,
+        uploaderUid: String,
+        recipientUids: List<String>,
+        uploadToCloud: Boolean,
+        onLargeUploadStart: () -> Unit = {}
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val bytes = try {
+            captured.tempFile.readBytes()
+        } catch (_: Exception) {
+            captured.tempFile.delete()
+            return@withContext Result.failure(IllegalStateException("Không đọc được tệp tạm GIF/Sticker."))
+        } finally {
+            try {
+                captured.tempFile.delete()
+            } catch (_: Exception) {
+            }
+        }
+        val category = when {
+            captured.ext == "gif" -> VaultCategory.GIFS
+            captured.ext == "webp" && captured.isAnimated -> VaultCategory.GIFS
+            captured.ext == "webp" || captured.ext == "png" -> VaultCategory.STICKERS
+            else -> VaultCategory.IMAGES
+        }
+        saveAndRelayBytes(
+            context = context,
+            plainBytes = bytes,
+            ext = captured.ext,
+            mimeType = captured.mimeType,
+            category = category,
+            uploaderUid = uploaderUid,
+            recipientUids = recipientUids,
+            uploadToCloud = uploadToCloud,
+            onLargeUploadStart = onLargeUploadStart
+        )
+    }
+
+    suspend fun resolveVaultUri(
+        context: Context,
+        rawUrl: String,
+        viewerUid: String
+    ): Result<String> = withContext(Dispatchers.IO) {
         val trimmed = rawUrl.trim()
         if (!isSharedMediaUri(trimmed)) {
-            return@withContext Result.success(Uri.parse(trimmed))
+            return@withContext Result.success(trimmed)
         }
-
         val appCtx = context.applicationContext
-        val targetFile = localCacheFile(appCtx, trimmed)
-        if (targetFile.exists() && targetFile.length() > 0L) {
-            return@withContext Result.success(Uri.fromFile(targetFile))
+        val mediaId = mediaIdFromUri(trimmed)
+        val ext = extFromUri(trimmed)
+        val guessedCat = inferCategory(trimmed)
+
+        val existing = LocalMediaVault.findEntry(appCtx, mediaId, ext, guessedCat)
+        if (existing != null) {
+            return@withContext Result.success(LocalMediaVault.buildVaultUri(existing.category, existing.mediaId, existing.ext))
         }
 
         val db = getDatabase(appCtx)
-            ?: return@withContext Result.failure(IllegalStateException("Chưa kết nối Firebase để tải GIF/Sticker."))
+            ?: return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
 
-        val mediaId = mediaIdFromUri(trimmed)
         val ref = db.getReference("shared_media/$mediaId")
-
         try {
             var metaSnap = ref.child("meta").get().await()
             var attempts = 0
-            while ((!metaSnap.exists() || metaSnap.child("ready").getValue(Boolean::class.java) != true) && attempts < 10) {
-                delay(500L)
+            while ((!metaSnap.exists() || metaSnap.child("ready").getValue(Boolean::class.java) != true) && attempts < 8) {
+                delay(450L)
                 metaSnap = ref.child("meta").get().await()
                 attempts++
             }
             if (!metaSnap.exists()) {
-                return@withContext Result.failure(IllegalStateException("GIF/Sticker không còn tồn tại trên máy chủ."))
+                return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
             }
-            val ready = metaSnap.child("ready").getValue(Boolean::class.java) ?: false
-            if (!ready) {
-                return@withContext Result.failure(IllegalStateException("GIF/Sticker đang tải lên, thử lại sau giây lát."))
+            if (metaSnap.child("ready").getValue(Boolean::class.java) != true) {
+                return@withContext Result.failure(IllegalStateException("Đang tải lên, thử lại sau giây lát."))
             }
+
             val totalChunks = (metaSnap.child("totalChunks").value as? Number)?.toInt() ?: 0
             if (totalChunks <= 0) {
-                return@withContext Result.failure(IllegalStateException("Dữ liệu GIF/Sticker không hợp lệ."))
+                return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
             }
+            val finalCat = VaultCategory.fromFolder(metaSnap.child("category").getValue(String::class.java).orEmpty().ifBlank { guessedCat.folder })
+            val finalExt = metaSnap.child("ext").getValue(String::class.java).orEmpty().ifBlank { ext }
 
-            val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
-            BufferedOutputStream(FileOutputStream(tmpFile)).use { bos ->
-                for (idx in 0 until totalChunks) {
-                    val b64 = ref.child("chunks/$idx").get().await().getValue(String::class.java)
-                        ?: run {
-                            tmpFile.delete()
-                            return@withContext Result.failure(IllegalStateException("Thiếu mảnh dữ liệu GIF/Sticker (#$idx)."))
+            val baos = ByteArrayOutputStream()
+            for (idx in 0 until totalChunks) {
+                val b64 = ref.child("chunks/$idx").get().await().getValue(String::class.java)
+                    ?: return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
+                baos.write(Base64.decode(b64, Base64.DEFAULT))
+            }
+            val plainBytes = baos.toByteArray()
+
+            LocalMediaVault.saveEncrypted(appCtx, finalCat, mediaId, finalExt, plainBytes)
+                .getOrElse { return@withContext Result.failure(it) }
+
+            if (viewerUid.isNotBlank()) {
+                val recipients = metaSnap.child("recipients").children.mapNotNull { c ->
+                    if (c.getValue(Boolean::class.java) == true) c.key else null
+                }.toSet()
+                val isRecipient = viewerUid in recipients
+                if (isRecipient) {
+                    try {
+                        ref.child("acks/$viewerUid").setValue(true).await()
+                        val acksSnap = ref.child("acks").get().await()
+                        val ackedUids = acksSnap.children.mapNotNull { c ->
+                            if (c.getValue(Boolean::class.java) == true) c.key else null
+                        }.toSet() + viewerUid
+                        if (recipients.isNotEmpty() && recipients.all { it in ackedUids }) {
+                            ref.removeValue()
                         }
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    bos.write(bytes)
+                    } catch (_: Exception) {
+                    }
                 }
-                bos.flush()
             }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!tmpFile.renameTo(targetFile)) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
-            }
-            Result.success(Uri.fromFile(targetFile))
+            Result.success(LocalMediaVault.buildVaultUri(finalCat, mediaId, finalExt))
         } catch (e: Exception) {
             val rawMsg = e.message.orEmpty()
-            val friendly = if (rawMsg.contains("Permission denied", ignoreCase = true)) {
-                "Bị chặn quyền đọc shared_media — hãy Publish bộ Rules mới trên Firebase!"
+            if (rawMsg.contains("Permission denied", ignoreCase = true)) {
+                Result.failure(IllegalStateException("Bị chặn quyền đọc shared_media — hãy Publish bộ Rules mới!"))
             } else {
-                "Lỗi tải GIF/Sticker: ${rawMsg.ifBlank { "lỗi mạng" }}"
+                Result.failure(IllegalStateException(CLEARED_MARKER))
             }
-            Result.failure(IllegalStateException(friendly))
+        }
+    }
+
+    private fun recordRelayExpiry(context: Context, mediaId: String, expiresAtMs: Long) {
+        try {
+            context.applicationContext
+                .getSharedPreferences(RELAY_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(mediaId, expiresAtMs)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun removeRelayRecord(context: Context, mediaId: String) {
+        try {
+            context.applicationContext
+                .getSharedPreferences(RELAY_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(mediaId)
+                .apply()
+        } catch (_: Exception) {
         }
     }
 
@@ -415,18 +527,39 @@ object SharedMediaCloudSync {
         if (!isSharedMediaUri(trimmed)) return
         val appCtx = context.applicationContext
         val mediaId = mediaIdFromUri(trimmed)
+        val ext = extFromUri(trimmed)
         if (mediaId.isBlank()) return
 
-        try {
-            val cacheFile = localCacheFile(appCtx, trimmed)
-            if (cacheFile.exists()) cacheFile.delete()
-            val tmpFile = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-            if (tmpFile.exists()) tmpFile.delete()
-        } catch (_: Exception) {
-        }
+        LocalMediaVault.deleteById(appCtx, mediaId, ext)
+        removeRelayRecord(appCtx, mediaId)
 
         try {
             getDatabase(appCtx)?.getReference("shared_media/$mediaId")?.removeValue()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cleanupExpiredOwnedUploads(context: Context) {
+        val appCtx = context.applicationContext
+        try {
+            val prefs = appCtx.getSharedPreferences(RELAY_PREFS, Context.MODE_PRIVATE)
+            val all = prefs.all
+            val now = System.currentTimeMillis()
+            val db = getDatabase(appCtx)
+            val editor = prefs.edit()
+            var changed = false
+            for ((mediaId, tsAny) in all) {
+                val expiresAt = (tsAny as? Long) ?: 0L
+                if (now >= expiresAt) {
+                    try {
+                        db?.getReference("shared_media/$mediaId")?.removeValue()
+                    } catch (_: Exception) {
+                    }
+                    editor.remove(mediaId)
+                    changed = true
+                }
+            }
+            if (changed) editor.apply()
         } catch (_: Exception) {
         }
     }

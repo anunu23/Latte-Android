@@ -73,8 +73,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DynamicFeed
@@ -129,7 +132,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.samples.latte.ui.components.GlobalSyncedMusicBar
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.ui.screens.AuthScreen
+import com.google.samples.latte.ui.screens.ChatInfoModalSheet
 import com.google.samples.latte.ui.screens.ChatScreen
+import com.google.samples.latte.ui.screens.ChatThemePalette
 import com.google.samples.latte.ui.screens.ConnectScreen
 import com.google.samples.latte.ui.screens.FeedScreen
 import com.google.samples.latte.ui.screens.NotificationsScreen
@@ -140,6 +145,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import com.google.samples.latte.ui.theme.GoogleWindowTransitions
 import com.google.samples.latte.ui.theme.LatteTheme
 import com.google.samples.latte.util.DisplayRefreshRateManager
+import com.google.samples.latte.util.TimeFormatters
 import com.google.samples.latte.viewmodel.MainViewModel
 
 enum class MainTab(
@@ -225,6 +231,9 @@ class MainActivity : ComponentActivity() {
         (application as? LatteApp)?.let {
             it.isAppInForeground = true
             it.repository.isAppInForeground = true
+            it.authRepository.currentUser.value?.uid?.let { uid ->
+                it.repository.markUserPresence(uid, true)
+            }
         }
         // Đảm bảo giữ nguyên tần số quét cao sau khi người dùng quay lại ứng dụng từ đa nhiệm
         DisplayRefreshRateManager.applyOptimalRefreshRate(
@@ -253,6 +262,7 @@ class MainActivity : ComponentActivity() {
             it.repository.activeVisibleConversationId = null
             it.authRepository.currentUser.value?.uid?.let { uid ->
                 it.repository.clearAllTypingStatus(uid)
+                it.repository.markUserPresence(uid, false)
             }
         }
         BackgroundAudioController.ensureBackgroundAudioAlive()
@@ -462,6 +472,7 @@ fun LatteAppRoot(
             var currentTab by rememberSaveable { mutableStateOf(MainTab.FEED) }
             var activeChatConvId by rememberSaveable { mutableStateOf<String?>(null) }
             var showSettingsSheet by remember { mutableStateOf(false) }
+            var showChatInfoSheet by remember { mutableStateOf(false) }
             var viewingProfileUid by rememberSaveable { mutableStateOf<String?>(null) }
             var retainedProfileUid by remember { mutableStateOf<String?>(null) }
             val profileProgress = remember { Animatable(if (viewingProfileUid != null) 1f else 0f, visibilityThreshold = 0.001f) }
@@ -675,46 +686,80 @@ fun LatteAppRoot(
                                         IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); activeChatConvId = null }) {
                                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
                                         }
+                                        val detailMeta = convMetaById[detailConv.id]
+                                        val detailAccent = ChatThemePalette.accentColor(detailMeta?.themeColorHex ?: detailConv.themeColorHex, MaterialTheme.colorScheme.primary)
+                                        val detailTitle = detailConv.displayTitle(detailMeta)
+                                        val partnerFresh = if (detailConv.isGroup) detailConv.partner else {
+                                            allUsers.find { it.uid == detailConv.partner.uid } ?: detailConv.partner
+                                        }
+                                        val typingOtherCount = detailMeta?.typingByUid?.count { (u, isT) -> isT && u != loggedInUser.uid } ?: 0
+                                        val detailSubtitle = when {
+                                            typingOtherCount > 1 -> "$typingOtherCount người đang nhập..."
+                                            typingOtherCount == 1 -> "Đang nhập..."
+                                            detailConv.isGroup -> {
+                                                val mUids = (detailMeta?.memberUids.orEmpty() + detailConv.memberUids + loggedInUser.uid).filter { it.isNotBlank() }.distinct()
+                                                val onlineCnt = mUids.count { uid -> uid == loggedInUser.uid || allUsers.find { it.uid == uid }?.isOnline == true }
+                                                "${mUids.size} thành viên • $onlineCnt online"
+                                            }
+                                            partnerFresh.isOnline -> "Đang hoạt động"
+                                            else -> TimeFormatters.lastSeenVi(partnerFresh.lastSeenEpochMs, serverOffsetMs)
+                                        }
                                         val chatPartnerAvatarBounds = rememberBoundsHolder()
                                         Row(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .clickable { openProfile(detailConv.partner, chatPartnerAvatarBounds.rect) }
+                                                .clickable {
+                                                    if (detailConv.isGroup) showChatInfoSheet = true
+                                                    else openProfile(partnerFresh, chatPartnerAvatarBounds.rect)
+                                                }
                                                 .padding(horizontal = 4.dp, vertical = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            UserAvatar(
-                                                user = detailConv.partner,
-                                                size = 40.dp,
-                                                showOnlineBadge = true,
-                                                modifier = Modifier.captureBounds(chatPartnerAvatarBounds)
-                                            )
+                                            if (detailConv.isGroup) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = detailAccent.copy(alpha = 0.16f),
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(Icons.Rounded.Groups, contentDescription = detailTitle, tint = detailAccent, modifier = Modifier.size(22.dp))
+                                                    }
+                                                }
+                                            } else {
+                                                UserAvatar(
+                                                    user = partnerFresh,
+                                                    size = 40.dp,
+                                                    showOnlineBadge = true,
+                                                    modifier = Modifier.captureBounds(chatPartnerAvatarBounds)
+                                                )
+                                            }
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = detailConv.partner.displayName,
+                                                    text = detailTitle,
                                                     style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                val partnerIsTyping = convMetaById[detailConv.id]?.typingByUid?.get(detailConv.partner.uid) == true
                                                 Text(
-                                                    text = when {
-                                                        partnerIsTyping -> "Đang nhập..."
-                                                        detailConv.partner.isOnline -> "Đang hoạt động"
-                                                        else -> "Ngoại tuyến"
-                                                    },
+                                                    text = detailSubtitle,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = if (partnerIsTyping) FontWeight.SemiBold else FontWeight.Normal,
-                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = if (typingOtherCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = detailAccent,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        IconButton(onClick = { showChatInfoSheet = true }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Tune,
+                                                contentDescription = "Tuỳ chỉnh hội thoại",
+                                                tint = detailAccent
+                                            )
+                                        }
                                         FilledTonalButton(
                                             onClick = { openChatMusicSheetTrigger = true },
                                             shape = RoundedCornerShape(50),
@@ -907,6 +952,7 @@ fun LatteAppRoot(
                             MainTab.CHAT -> {
                             ChatScreen(
                                 currentUser = loggedInUser,
+                                allUsers = allUsers,
                                 conversations = conversations,
                                 messagesByConv = messagesByConv,
                                 syncRooms = syncRooms,
@@ -952,6 +998,11 @@ fun LatteAppRoot(
                                     if (activeChatConvId == conv.id) activeChatConvId = null
                                     vm.deleteConversation(conv)
                                 },
+                                onCreateGroup = { gName, members ->
+                                    vm.createGroupConversation(gName, members) { created ->
+                                        activeChatConvId = created.id
+                                    }
+                                },
                                 onAddSyncedYoutubeTrack = { conv, rawUrl, playNow ->
                                     vm.addYoutubeTrackToChatSync(conv, rawUrl, playNow)
                                 },
@@ -991,7 +1042,7 @@ fun LatteAppRoot(
                                 onTypingChanged = { convId, isTyping ->
                                     vm.setTypingStatus(convId, isTyping)
                                 },
-                                isCoveredByOverlay = viewingProfileUid != null || showSettingsSheet,
+                                isCoveredByOverlay = viewingProfileUid != null || showSettingsSheet || showChatInfoSheet,
                                 isRefreshingConversations = isRefreshingChat,
                                 refreshTick = chatRefreshTick,
                                 onRefreshConversations = { vm.refreshConversations() },
@@ -1449,11 +1500,38 @@ fun LatteAppRoot(
             }
             } // đóng Box bao ngoài Scaffold + ProfileScreen toàn màn hình
 
+            if (showChatInfoSheet && activeChatConv != null) {
+                ChatInfoModalSheet(
+                    conversation = activeChatConv,
+                    meta = convMetaById[activeChatConv.id],
+                    currentUser = loggedInUser,
+                    allUsers = allUsers,
+                    serverClockOffsetMs = serverOffsetMs,
+                    onOpenProfile = { target -> openProfile(target, null) },
+                    onRenameGroup = { newName -> vm.renameGroup(activeChatConv.id, newName) },
+                    onAddMembers = { members -> vm.addMembersToGroup(activeChatConv.id, members) },
+                    onLeaveGroup = {
+                        val cId = activeChatConv.id
+                        showChatInfoSheet = false
+                        activeChatConvId = null
+                        vm.leaveGroup(cId)
+                    },
+                    onSetNickname = { targetUid, targetDisplayName, nickname ->
+                        vm.setConversationNickname(activeChatConv.id, targetUid, targetDisplayName, nickname)
+                    },
+                    onSetThemeColor = { colorHex, colorLabel ->
+                        vm.setConversationThemeColor(activeChatConv.id, colorHex, colorLabel)
+                    },
+                    onDismiss = { showChatInfoSheet = false }
+                )
+            }
+
             if (showSettingsSheet) {
                 ProfileSettingsSheet(
                     notificationsEnabled = notificationsEnabled,
                     useDynamicColor = useDynamicColor,
                     darkThemeOverride = darkOverride,
+                    currentUserUid = loggedInUser.uid,
                     onToggleNotifications = { enabled -> vm.toggleNotifications(enabled) },
                     onToggleDynamicColor = { vm.toggleDynamicColor(it) },
                     onChangeDarkTheme = { vm.setDarkThemeOverride(it) },

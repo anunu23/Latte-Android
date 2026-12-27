@@ -25,6 +25,7 @@ import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.SharedAudioCloudSync
+import com.google.samples.latte.util.LocalMediaVault
 import com.google.samples.latte.util.SharedMediaCloudSync
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -731,19 +732,23 @@ class LatteRepository(context: Context) {
         LocalStateStorage.saveCachedCloudProfile(appContext, safeMe)
         clearedBeforeByConv.putAll(LocalStateStorage.loadChatClearedBeforeMap(appContext, safeMe.uid))
 
-        // Dọn dẹp dự phòng các tệp nhạc do chính máy này tải lên trước đây nếu app từng bị đóng đột ngột
+        // Dọn dẹp dự phòng các tệp nhạc & media trung chuyển quá hạn (nhạc 24h, GIF/ảnh/sticker 7 ngày)
         SharedAudioCloudSync.cleanupExpiredOwnedUploads(appContext)
+        SharedMediaCloudSync.cleanupExpiredOwnedUploads(appContext)
 
-        // Cập nhật trạng thái Online & tự chuyển Offline khi mất kết nối
+        // Cập nhật trạng thái Online & mốc thời gian ngoại tuyến (lastSeenEpochMs)
         val connectedRef = database.getReference(".info/connected")
         val onlineRef = database.getReference("users/${user.uid}/isOnline")
+        val lastSeenRef = database.getReference("users/${user.uid}/lastSeenEpochMs")
         addTrackedListener(connectedRef, object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val connected = snapshot.getValue(Boolean::class.java) ?: false
                 if (connected) {
                     try {
                         onlineRef.onDisconnect().setValue(false)
+                        lastSeenRef.onDisconnect().setValue(ServerValue.TIMESTAMP)
                         onlineRef.setValue(true)
+                        lastSeenRef.setValue(ServerValue.TIMESTAMP)
                     } catch (_: Exception) {
                     }
                 }
@@ -913,6 +918,7 @@ class LatteRepository(context: Context) {
             try {
                 clearAllTypingStatus(signingOutUid)
                 database.getReference("users/$signingOutUid/isOnline").setValue(false)
+                database.getReference("users/$signingOutUid/lastSeenEpochMs").setValue(ServerValue.TIMESTAMP)
             } catch (_: Exception) {
             }
         }
@@ -982,6 +988,16 @@ class LatteRepository(context: Context) {
         attachedListeners.add(ref to listener)
     }
 
+    fun markUserPresence(uid: String, isOnline: Boolean) {
+        if (!isCloudMode || uid.isBlank()) return
+        try {
+            val database = db ?: return
+            database.getReference("users/$uid/isOnline").setValue(isOnline)
+            database.getReference("users/$uid/lastSeenEpochMs").setValue(ServerValue.TIMESTAMP)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun ensureConversationMetaListener(convId: String) {
         val database = db ?: return
         if (!isCloudMode || convId.isBlank() || convId in convMetaListeners) return
@@ -1006,12 +1022,43 @@ class LatteRepository(context: Context) {
                     val ts = (c.value as? Number)?.toLong() ?: continue
                     if (ts > 0L) seenMap[uid] = ts
                 }
+                val nicknamesMap = mutableMapOf<String, String>()
+                for (c in snapshot.child("nicknames").children) {
+                    val uid = c.key ?: continue
+                    val nick = c.getValue(String::class.java)?.trim().orEmpty()
+                    if (nick.isNotBlank()) nicknamesMap[uid] = nick
+                }
+                val themeColorHex = (snapshot.child("themeColorHex").value as? Number)?.toLong() ?: 0L
+                val groupName = snapshot.child("groupName").getValue(String::class.java).orEmpty()
+                val adminUid = snapshot.child("adminUid").getValue(String::class.java).orEmpty()
+                val memberUids = snapshot.child("participants").children.mapNotNull { c ->
+                    if (c.getValue(Boolean::class.java) == true) c.key else null
+                }
+
                 _convMetaById.update { map ->
                     map + (convId to ConversationMetaState(
                         typingByUid = typingMap,
                         deliveredAtByUid = deliveredMap,
-                        seenAtByUid = seenMap
+                        seenAtByUid = seenMap,
+                        nicknamesByUid = nicknamesMap,
+                        themeColorHex = themeColorHex,
+                        groupName = groupName,
+                        memberUids = memberUids,
+                        adminUid = adminUid
                     ))
+                }
+
+                _conversations.update { list ->
+                    list.map { conv ->
+                        if (conv.id != convId) conv
+                        else conv.copy(
+                            nicknamesByUid = nicknamesMap,
+                            themeColorHex = themeColorHex,
+                            groupName = if (conv.isGroup && groupName.isNotBlank()) groupName else conv.groupName,
+                            memberUids = if (memberUids.isNotEmpty()) memberUids else conv.memberUids,
+                            adminUid = adminUid.ifBlank { conv.adminUid }
+                        )
+                    }
                 }
             }
 
@@ -1337,6 +1384,7 @@ class LatteRepository(context: Context) {
             birthDate = snap.child("birthDate").getValue(String::class.java).orEmpty(),
             hobbies = hobbies,
             isOnline = snap.child("isOnline").getValue(Boolean::class.java) ?: false,
+            lastSeenEpochMs = (snap.child("lastSeenEpochMs").value as? Number)?.toLong() ?: 0L,
             nowListeningTitle = nowListening
         )
     }
@@ -1487,9 +1535,16 @@ class LatteRepository(context: Context) {
                 _convMetaById.update { it - convId }
                 continue
             }
+            val isGroup = child.child("isGroup").getValue(Boolean::class.java) ?: false
             val partnerUid = child.child("partnerUid").getValue(String::class.java).orEmpty()
-            if (partnerUid.isBlank()) continue
-            val partner = resolveUser(uid = partnerUid)
+            if (!isGroup && partnerUid.isBlank()) continue
+            val groupName = child.child("groupName").getValue(String::class.java).orEmpty()
+            val meta = _convMetaById.value[convId]
+            val partner = if (isGroup) {
+                UserProfile(uid = "", displayName = groupName.ifBlank { "Nhóm trò chuyện" })
+            } else {
+                resolveUser(uid = partnerUid)
+            }
             val syncRoomId = child.child("syncRoomId").getValue(String::class.java)
                 .orEmpty()
                 .ifBlank { "sync_$convId" }
@@ -1499,7 +1554,13 @@ class LatteRepository(context: Context) {
                 lastMessagePreview = child.child("lastMessagePreview").getValue(String::class.java).orEmpty(),
                 lastUpdatedEpochMs = (child.child("lastUpdatedEpochMs").value as? Number)?.toLong() ?: 0L,
                 unreadCount = (child.child("unreadCount").value as? Number)?.toInt() ?: 0,
-                syncRoomId = syncRoomId
+                syncRoomId = syncRoomId,
+                isGroup = isGroup,
+                groupName = meta?.groupName?.takeIf { it.isNotBlank() } ?: groupName,
+                memberUids = meta?.memberUids.orEmpty(),
+                adminUid = meta?.adminUid.orEmpty(),
+                themeColorHex = meta?.themeColorHex ?: 0L,
+                nicknamesByUid = meta?.nicknamesByUid.orEmpty()
             )
             convs.add(conv)
             confirmedConversations.add(convId)
@@ -3020,8 +3081,13 @@ class LatteRepository(context: Context) {
 
         if (isCloudMode && targetConv != null) {
             val database = db ?: return
+            val isGroupConv = targetConv.isGroup
             val partnerUid = targetConv.partner.uid
             val syncRoomId = targetConv.syncRoomId.ifBlank { "sync_$conversationId" }
+            val groupMembers = if (isGroupConv) {
+                val metaMembers = _convMetaById.value[conversationId]?.memberUids.orEmpty()
+                (metaMembers + targetConv.memberUids + safeSender.uid).filter { it.isNotBlank() }.distinct()
+            } else emptyList()
             val trackSending = type != MessageType.SYSTEM
             if (trackSending) {
                 _sendingMessageIds.update { it + msgId }
@@ -3072,32 +3138,58 @@ class LatteRepository(context: Context) {
                             reportSyncError("gửi tin nhắn", err)
                         }
 
-                    if (visibleToUid.isNullOrBlank() || visibleToUid == safeSender.uid) {
-                        database.getReference("user_conversations/${safeSender.uid}/$conversationId").updateChildren(
-                            mapOf(
+                    if (isGroupConv) {
+                        val effGroupName = _convMetaById.value[conversationId]?.groupName
+                            ?.takeIf { it.isNotBlank() } ?: targetConv.groupName
+                        groupMembers.forEach { mUid ->
+                            if (!visibleToUid.isNullOrBlank() && visibleToUid != mUid) return@forEach
+                            val updates = mutableMapOf<String, Any?>(
                                 "convId" to conversationId,
-                                "partnerUid" to partnerUid,
+                                "isGroup" to true,
+                                "groupName" to effGroupName,
+                                "partnerUid" to "",
                                 "syncRoomId" to syncRoomId,
                                 "hidden" to false,
                                 "lastMessagePreview" to preview,
-                                "lastUpdatedEpochMs" to now,
-                                "unreadCount" to 0
+                                "lastUpdatedEpochMs" to now
                             )
-                        )
-                    }
-                    if (visibleToUid.isNullOrBlank() || visibleToUid == partnerUid) {
-                        val partnerUpdates = mutableMapOf<String, Any?>(
-                            "convId" to conversationId,
-                            "partnerUid" to safeSender.uid,
-                            "syncRoomId" to syncRoomId,
-                            "hidden" to false,
-                            "lastMessagePreview" to preview,
-                            "lastUpdatedEpochMs" to now
-                        )
-                        if (bumpUnreadForPartner) {
-                            partnerUpdates["unreadCount"] = ServerValue.increment(1)
+                            if (mUid == safeSender.uid) {
+                                updates["unreadCount"] = 0
+                            } else if (bumpUnreadForPartner) {
+                                updates["unreadCount"] = ServerValue.increment(1)
+                            }
+                            database.getReference("user_conversations/$mUid/$conversationId").updateChildren(updates)
                         }
-                        database.getReference("user_conversations/$partnerUid/$conversationId").updateChildren(partnerUpdates)
+                    } else {
+                        if (visibleToUid.isNullOrBlank() || visibleToUid == safeSender.uid) {
+                            database.getReference("user_conversations/${safeSender.uid}/$conversationId").updateChildren(
+                                mapOf(
+                                    "convId" to conversationId,
+                                    "isGroup" to false,
+                                    "partnerUid" to partnerUid,
+                                    "syncRoomId" to syncRoomId,
+                                    "hidden" to false,
+                                    "lastMessagePreview" to preview,
+                                    "lastUpdatedEpochMs" to now,
+                                    "unreadCount" to 0
+                                )
+                            )
+                        }
+                        if (partnerUid.isNotBlank() && (visibleToUid.isNullOrBlank() || visibleToUid == partnerUid)) {
+                            val partnerUpdates = mutableMapOf<String, Any?>(
+                                "convId" to conversationId,
+                                "isGroup" to false,
+                                "partnerUid" to safeSender.uid,
+                                "syncRoomId" to syncRoomId,
+                                "hidden" to false,
+                                "lastMessagePreview" to preview,
+                                "lastUpdatedEpochMs" to now
+                            )
+                            if (bumpUnreadForPartner) {
+                                partnerUpdates["unreadCount"] = ServerValue.increment(1)
+                            }
+                            database.getReference("user_conversations/$partnerUid/$conversationId").updateChildren(partnerUpdates)
+                        }
                     }
                     if (visibleToUid.isNullOrBlank()) {
                         database.getReference("conversations/$conversationId").updateChildren(
@@ -3239,11 +3331,22 @@ class LatteRepository(context: Context) {
                     }
 
                 if (isLastMessage && targetConv != null) {
-                    val partnerUid = targetConv.partner.uid
-                    database.getReference("user_conversations/$actorUid/$conversationId/lastMessagePreview")
-                        .setValue(recalledText)
-                    database.getReference("user_conversations/$partnerUid/$conversationId/lastMessagePreview")
-                        .setValue(recalledText)
+                    if (targetConv.isGroup) {
+                        val members = (_convMetaById.value[conversationId]?.memberUids.orEmpty() + targetConv.memberUids + actorUid)
+                            .filter { it.isNotBlank() }.distinct()
+                        members.forEach { mUid ->
+                            database.getReference("user_conversations/$mUid/$conversationId/lastMessagePreview")
+                                .setValue(recalledText)
+                        }
+                    } else {
+                        val partnerUid = targetConv.partner.uid
+                        database.getReference("user_conversations/$actorUid/$conversationId/lastMessagePreview")
+                            .setValue(recalledText)
+                        if (partnerUid.isNotBlank()) {
+                            database.getReference("user_conversations/$partnerUid/$conversationId/lastMessagePreview")
+                                .setValue(recalledText)
+                        }
+                    }
                     database.getReference("conversations/$conversationId/lastMessagePreview")
                         .setValue(recalledText)
                 }
@@ -3313,7 +3416,9 @@ class LatteRepository(context: Context) {
                     ?.updateChildren(
                         mapOf(
                             "convId" to conversationId,
-                            "partnerUid" to target.partner.uid,
+                            "isGroup" to target.isGroup,
+                            "groupName" to target.groupName,
+                            "partnerUid" to if (target.isGroup) "" else target.partner.uid,
                             "syncRoomId" to target.syncRoomId,
                             "hidden" to true,
                             "clearedBeforeEpochMs" to cutoffNow,
@@ -3430,7 +3535,7 @@ class LatteRepository(context: Context) {
     }
 
     fun startOrOpenDirectChat(partner: UserProfile): ChatConversation {
-        val existing = _conversations.value.find { it.partner.uid == partner.uid }
+        val existing = _conversations.value.find { !it.isGroup && it.partner.uid == partner.uid }
         if (existing != null) return existing
 
         val safePartner = partner.copy(email = "")
@@ -4252,7 +4357,385 @@ class LatteRepository(context: Context) {
         syncId?.let { playTrackInSyncRoom(it, label, newTrack, actor, playImmediately = true) }
     }
 
+    // ================= GROUP CHAT (MAX 10), NICKNAMES (1-1 & GROUP) & CHAT THEME =================
+
+    fun getChatRecipientUids(conversationId: String, senderUid: String): List<String> {
+        val conv = _conversations.value.find { it.id == conversationId } ?: return emptyList()
+        return if (conv.isGroup) {
+            val metaMembers = _convMetaById.value[conversationId]?.memberUids.orEmpty()
+            (metaMembers + conv.memberUids)
+                .filter { it.isNotBlank() && it != senderUid }
+                .distinct()
+        } else {
+            listOfNotNull(conv.partner.uid.takeIf { it.isNotBlank() && it != senderUid })
+        }
+    }
+
+    fun createGroupConversation(
+        creator: UserProfile,
+        rawGroupName: String,
+        selectedMembers: List<UserProfile>
+    ): Result<ChatConversation> {
+        val cleanName = rawGroupName.trim().take(40)
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Vui lòng nhập tên nhóm."))
+        }
+        val safeCreator = creator.copy(email = "")
+        val uniqueOthers = selectedMembers
+            .filter { it.uid.isNotBlank() && it.uid != safeCreator.uid }
+            .distinctBy { it.uid }
+        if (uniqueOthers.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Vui lòng chọn ít nhất 1 thành viên."))
+        }
+        if (uniqueOthers.size + 1 > MAX_GROUP_MEMBERS) {
+            return Result.failure(IllegalArgumentException("Nhóm tối đa $MAX_GROUP_MEMBERS thành viên (gồm cả bạn)."))
+        }
+
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val convId = "grp_${now}_${UUID.randomUUID().toString().take(6)}"
+        val syncId = "sync_$convId"
+        val allMemberUids = (listOf(safeCreator.uid) + uniqueOthers.map { it.uid }).distinct()
+        val preview = "${safeCreator.displayName} đã tạo nhóm \"$cleanName\"."
+
+        val conv = ChatConversation(
+            id = convId,
+            partner = UserProfile(uid = "", displayName = cleanName),
+            lastMessagePreview = preview,
+            lastUpdatedEpochMs = now,
+            unreadCount = 0,
+            syncRoomId = syncId,
+            isGroup = true,
+            groupName = cleanName,
+            memberUids = allMemberUids,
+            adminUid = safeCreator.uid,
+            themeColorHex = 0L,
+            nicknamesByUid = emptyMap()
+        )
+        confirmedConversations.add(convId)
+        _conversations.update { listOf(conv) + it.filterNot { c -> c.id == convId } }
+        _convMetaById.update { map ->
+            map + (convId to ConversationMetaState(
+                groupName = cleanName,
+                memberUids = allMemberUids,
+                adminUid = safeCreator.uid
+            ))
+        }
+
+        if (isCloudMode) {
+            val database = db
+            if (database != null) {
+                val convMap = mapOf(
+                    "convId" to convId,
+                    "syncRoomId" to syncId,
+                    "isGroup" to true,
+                    "groupName" to cleanName,
+                    "adminUid" to safeCreator.uid,
+                    "participants" to allMemberUids.associateWith { true },
+                    "lastMessagePreview" to preview,
+                    "lastUpdatedEpochMs" to now,
+                    "themeColorHex" to 0L
+                )
+                database.getReference("conversations/$convId").setValue(convMap)
+                    .addOnSuccessListener {
+                        ensureMessageListener(convId)
+                        ensureConversationMetaListener(convId)
+                        ensureSyncRoomListener(syncId)
+                        allMemberUids.forEach { mUid ->
+                            database.getReference("user_conversations/$mUid/$convId").setValue(
+                                mapOf(
+                                    "convId" to convId,
+                                    "isGroup" to true,
+                                    "groupName" to cleanName,
+                                    "partnerUid" to "",
+                                    "syncRoomId" to syncId,
+                                    "hidden" to false,
+                                    "lastMessagePreview" to preview,
+                                    "lastUpdatedEpochMs" to now,
+                                    "unreadCount" to if (mUid == safeCreator.uid) 0 else 1
+                                )
+                            )
+                        }
+                        sendSystemNotice(
+                            conversationId = convId,
+                            sender = safeCreator,
+                            text = preview,
+                            bumpUnreadForPartner = false
+                        )
+                    }
+                    .addOnFailureListener { err ->
+                        _conversations.update { list -> list.filterNot { it.id == convId } }
+                        reportSyncError("tạo nhóm trò chuyện", err)
+                    }
+            }
+        } else {
+            sendSystemNotice(convId, safeCreator, preview, bumpUnreadForPartner = false)
+            persistDemoIfNeeded()
+        }
+        return Result.success(conv)
+    }
+
+    fun renameGroupConversation(conversationId: String, actor: UserProfile, rawNewName: String): Boolean {
+        val conv = _conversations.value.find { it.id == conversationId && it.isGroup } ?: return false
+        val cleanName = rawNewName.trim().take(40)
+        if (cleanName.isBlank()) return false
+
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(groupName = cleanName, partner = it.partner.copy(displayName = cleanName)) else it }
+        }
+        _convMetaById.update { map ->
+            val cur = map[conversationId] ?: ConversationMetaState()
+            map + (conversationId to cur.copy(groupName = cleanName))
+        }
+
+        if (isCloudMode) {
+            try {
+                val database = db ?: return true
+                database.getReference("conversations/$conversationId/groupName").setValue(cleanName)
+                val members = (_convMetaById.value[conversationId]?.memberUids.orEmpty() + conv.memberUids + actor.uid)
+                    .filter { it.isNotBlank() }.distinct()
+                members.forEach { mUid ->
+                    database.getReference("user_conversations/$mUid/$conversationId/groupName").setValue(cleanName)
+                }
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
+        sendSystemNotice(
+            conversationId = conversationId,
+            sender = actor,
+            text = "${actor.displayName} đã đổi tên nhóm thành \"$cleanName\".",
+            bumpUnreadForPartner = false
+        )
+        return true
+    }
+
+    fun addMembersToGroup(conversationId: String, actor: UserProfile, newMembers: List<UserProfile>): Result<Int> {
+        val conv = _conversations.value.find { it.id == conversationId && it.isGroup }
+            ?: return Result.failure(IllegalArgumentException("Không tìm thấy nhóm."))
+        val currentMembers = (_convMetaById.value[conversationId]?.memberUids.orEmpty() + conv.memberUids)
+            .filter { it.isNotBlank() }.distinct()
+        val toAdd = newMembers.filter { it.uid.isNotBlank() && it.uid !in currentMembers }.distinctBy { it.uid }
+        if (toAdd.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Chưa chọn thành viên mới nào."))
+        }
+        if (currentMembers.size + toAdd.size > MAX_GROUP_MEMBERS) {
+            return Result.failure(IllegalArgumentException("Nhóm tối đa $MAX_GROUP_MEMBERS thành viên (hiện có ${currentMembers.size})."))
+        }
+
+        val nextMembers = currentMembers + toAdd.map { it.uid }
+        val effName = _convMetaById.value[conversationId]?.groupName?.takeIf { it.isNotBlank() } ?: conv.groupName
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val addedNames = toAdd.joinToString(", ") { it.displayName }
+
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(memberUids = nextMembers) else it }
+        }
+        _convMetaById.update { map ->
+            val cur = map[conversationId] ?: ConversationMetaState()
+            map + (conversationId to cur.copy(memberUids = nextMembers))
+        }
+
+        if (isCloudMode) {
+            try {
+                val database = db ?: return Result.success(toAdd.size)
+                val partUpdates = toAdd.associate { it.uid to true }
+                // Ghi participants trước và chờ thành công rồi mới ghi user_conversations cho thành viên mới
+                database.getReference("conversations/$conversationId/participants")
+                    .updateChildren(partUpdates)
+                    .addOnSuccessListener {
+                        toAdd.forEach { m ->
+                            database.getReference("user_conversations/${m.uid}/$conversationId").setValue(
+                                mapOf(
+                                    "convId" to conversationId,
+                                    "isGroup" to true,
+                                    "groupName" to effName,
+                                    "partnerUid" to "",
+                                    "syncRoomId" to conv.syncRoomId,
+                                    "hidden" to false,
+                                    "lastMessagePreview" to "${actor.displayName} đã thêm $addedNames vào nhóm.",
+                                    "lastUpdatedEpochMs" to now,
+                                    "unreadCount" to 1
+                                )
+                            )
+                        }
+                        sendSystemNotice(
+                            conversationId = conversationId,
+                            sender = actor,
+                            text = "${actor.displayName} đã thêm $addedNames vào nhóm.",
+                            bumpUnreadForPartner = false
+                        )
+                    }
+                    .addOnFailureListener { err ->
+                        reportSyncError("thêm thành viên nhóm", err)
+                    }
+            } catch (e: Exception) {
+                reportSyncError("thêm thành viên nhóm", e)
+            }
+        } else {
+            sendSystemNotice(
+                conversationId = conversationId,
+                sender = actor,
+                text = "${actor.displayName} đã thêm $addedNames vào nhóm.",
+                bumpUnreadForPartner = false
+            )
+            persistDemoIfNeeded()
+        }
+        return Result.success(toAdd.size)
+    }
+
+    fun leaveGroupConversation(conversationId: String, actor: UserProfile) {
+        val conv = _conversations.value.find { it.id == conversationId && it.isGroup } ?: return
+        val leaveText = "${actor.displayName} đã rời khỏi nhóm."
+        if (isCloudMode) {
+            val database = db
+            if (database != null) {
+                val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+                val msgId = "msg_${now}_${UUID.randomUUID().toString().take(6)}"
+                val sysMsg = mapOf<String, Any?>(
+                    "id" to msgId,
+                    "conversationId" to conversationId,
+                    "senderUid" to actor.uid,
+                    "senderName" to actor.displayName,
+                    "senderUsername" to actor.username,
+                    "senderAvatarUrl" to publicAvatarOrBlank(actor.avatarUrl),
+                    "type" to MessageType.SYSTEM.name,
+                    "text" to leaveText,
+                    "createdAtEpochMs" to now
+                )
+                val remaining = (_convMetaById.value[conversationId]?.memberUids.orEmpty() + conv.memberUids)
+                    .filter { it.isNotBlank() && it != actor.uid }.distinct()
+                // Ghi thông báo hệ thống khi còn quyền participant, xong mới gỡ participant và xoá khỏi danh sách
+                database.getReference("messages/$conversationId/$msgId")
+                    .setValue(sysMsg)
+                    .addOnCompleteListener {
+                        remaining.forEach { mUid ->
+                            database.getReference("user_conversations/$mUid/$conversationId").updateChildren(
+                                mapOf(
+                                    "lastMessagePreview" to leaveText,
+                                    "lastUpdatedEpochMs" to now
+                                )
+                            )
+                        }
+                        database.getReference("conversations/$conversationId/participants/${actor.uid}")
+                            .removeValue()
+                            .addOnCompleteListener {
+                                deleteConversation(conversationId, actor.uid)
+                            }
+                    }
+                return
+            }
+        }
+        sendSystemNotice(conversationId, actor, leaveText, bumpUnreadForPartner = false)
+        deleteConversation(conversationId, actor.uid)
+        persistDemoIfNeeded()
+    }
+
+    fun setConversationNickname(
+        conversationId: String,
+        actor: UserProfile,
+        targetUid: String,
+        targetDisplayName: String,
+        rawNickname: String
+    ) {
+        val conv = _conversations.value.find { it.id == conversationId } ?: return
+        val cleanNick = rawNickname.trim().take(28)
+        val currentMap = _convMetaById.value[conversationId]?.nicknamesByUid ?: conv.nicknamesByUid
+        val nextMap = if (cleanNick.isBlank()) currentMap - targetUid else currentMap + (targetUid to cleanNick)
+
+        _convMetaById.update { map ->
+            val cur = map[conversationId] ?: ConversationMetaState()
+            map + (conversationId to cur.copy(nicknamesByUid = nextMap))
+        }
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(nicknamesByUid = nextMap) else it }
+        }
+
+        val noticeText = if (cleanNick.isBlank()) {
+            "${actor.displayName} đã xoá biệt danh của $targetDisplayName."
+        } else {
+            "${actor.displayName} đã đặt biệt danh cho $targetDisplayName là \"$cleanNick\"."
+        }
+
+        if (isCloudMode) {
+            val database = db ?: return
+            val writeAction = {
+                try {
+                    val ref = database.getReference("conversations/$conversationId/nicknames/$targetUid")
+                    if (cleanNick.isBlank()) ref.removeValue() else ref.setValue(cleanNick)
+                } catch (_: Exception) {
+                }
+                sendSystemNotice(conversationId, actor, noticeText, bumpUnreadForPartner = false)
+            }
+            if (!conv.isGroup && conv.partner.uid.isNotBlank() && conversationId !in confirmedConversations) {
+                val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+                ensureCloudConversationExists(
+                    convId = conversationId,
+                    myUid = actor.uid,
+                    partnerUid = conv.partner.uid,
+                    syncRoomId = conv.syncRoomId.ifBlank { "sync_$conversationId" },
+                    preview = noticeText,
+                    now = now,
+                    onReady = writeAction
+                )
+            } else {
+                writeAction()
+            }
+        } else {
+            sendSystemNotice(conversationId, actor, noticeText, bumpUnreadForPartner = false)
+            persistDemoIfNeeded()
+        }
+    }
+
+    fun setConversationThemeColor(
+        conversationId: String,
+        actor: UserProfile,
+        colorHex: Long,
+        colorLabel: String
+    ) {
+        val conv = _conversations.value.find { it.id == conversationId } ?: return
+        _convMetaById.update { map ->
+            val cur = map[conversationId] ?: ConversationMetaState()
+            map + (conversationId to cur.copy(themeColorHex = colorHex))
+        }
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(themeColorHex = colorHex) else it }
+        }
+
+        val noticeText = "${actor.displayName} đã đổi màu cuộc trò chuyện sang $colorLabel."
+
+        if (isCloudMode) {
+            val database = db ?: return
+            val writeAction = {
+                try {
+                    database.getReference("conversations/$conversationId/themeColorHex").setValue(colorHex)
+                } catch (_: Exception) {
+                }
+                sendSystemNotice(conversationId, actor, noticeText, bumpUnreadForPartner = false)
+            }
+            if (!conv.isGroup && conv.partner.uid.isNotBlank() && conversationId !in confirmedConversations) {
+                val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+                ensureCloudConversationExists(
+                    convId = conversationId,
+                    myUid = actor.uid,
+                    partnerUid = conv.partner.uid,
+                    syncRoomId = conv.syncRoomId.ifBlank { "sync_$conversationId" },
+                    preview = noticeText,
+                    now = now,
+                    onReady = writeAction
+                )
+            } else {
+                writeAction()
+            }
+        } else {
+            sendSystemNotice(conversationId, actor, noticeText, bumpUnreadForPartner = false)
+            persistDemoIfNeeded()
+        }
+    }
+
     companion object {
+        const val MAX_GROUP_MEMBERS = 10
+        const val LISTEN_INVITE_TIMEOUT_MS = 120_000L
         const val LISTEN_INVITE_TIMEOUT_MS = 120_000L
         private const val DEFAULT_RTDB_URL =
             "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"

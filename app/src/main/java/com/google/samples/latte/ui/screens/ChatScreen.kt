@@ -101,6 +101,8 @@ import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.GifBox
+import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -196,6 +198,7 @@ private enum class MusicSyncSourceChoice {
 @Composable
 fun ChatScreen(
     currentUser: UserProfile,
+    allUsers: List<UserProfile> = emptyList(),
     conversations: List<ChatConversation>,
     messagesByConv: Map<String, List<ChatMessage>>,
     syncRooms: Map<String, SyncPlaybackState>,
@@ -225,6 +228,7 @@ fun ChatScreen(
     ) -> Unit = { _, _, _, _, rel -> rel() },
     onRecallMessage: (convId: String, msgId: String) -> Unit = { _, _ -> },
     onDeleteConversation: (ChatConversation) -> Unit = {},
+    onCreateGroup: (groupName: String, members: List<UserProfile>) -> Unit = { _, _ -> },
     onAddSyncedYoutubeTrack: (conv: ChatConversation, rawUrl: String, playNow: Boolean) -> Unit,
     onAddSyncedAudioFileUri: (conv: ChatConversation, uri: Uri) -> Unit,
     onAddSyncedDirectAudioUrl: (conv: ChatConversation, rawUrl: String) -> Unit,
@@ -309,6 +313,8 @@ fun ChatScreen(
                 }
         ) {
             ConversationListView(
+                currentUser = currentUser,
+                allUsers = allUsers,
                 conversations = conversations,
                 messagesByConv = messagesByConv,
                 convMetaById = convMetaById,
@@ -318,6 +324,7 @@ fun ChatScreen(
                 onRefresh = onRefreshConversations,
                 bottomBarInset = bottomBarInset,
                 onDeleteConversation = onDeleteConversation,
+                onCreateGroup = onCreateGroup,
                 onOpenConversation = { conv, origin ->
                     if (isListInteractive) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -409,6 +416,8 @@ fun ChatScreen(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationListView(
+    currentUser: UserProfile = UserProfile(),
+    allUsers: List<UserProfile> = emptyList(),
     conversations: List<ChatConversation>,
     messagesByConv: Map<String, List<ChatMessage>>,
     convMetaById: Map<String, ConversationMetaState> = emptyMap(),
@@ -418,17 +427,22 @@ private fun ConversationListView(
     onRefresh: () -> Unit = {},
     bottomBarInset: Dp = 0.dp,
     onDeleteConversation: (ChatConversation) -> Unit = {},
+    onCreateGroup: (groupName: String, members: List<UserProfile>) -> Unit = { _, _ -> },
     onOpenConversation: (ChatConversation, Rect?) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     var query by remember { mutableStateOf("") }
     var deleteTargetConv by remember { mutableStateOf<ChatConversation?>(null) }
-    val filtered = remember(conversations, messagesByConv, query) {
+    var showCreateGroupSheet by remember { mutableStateOf(false) }
+    val filtered = remember(conversations, messagesByConv, convMetaById, query) {
         if (query.isBlank()) {
             conversations.map { it to null as String? }
         } else {
             conversations.mapNotNull { conv ->
-                val matchPartner = SearchUtils.matchesQuery(conv.partner.displayName, query) ||
+                val meta = convMetaById[conv.id]
+                val titleStr = conv.displayTitle(meta)
+                val matchPartner = SearchUtils.matchesQuery(titleStr, query) ||
+                    SearchUtils.matchesQuery(conv.partner.displayName, query) ||
                     SearchUtils.matchesQuery(conv.partner.username, query)
                 val matchPreview = SearchUtils.matchesQuery(conv.lastMessagePreview, query)
                 val matchedMsg = messagesByConv[conv.id].orEmpty()
@@ -460,24 +474,42 @@ private fun ConversationListView(
             .fillMaxSize()
             .padding(horizontal = 14.dp)
     ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Tìm người đã nhắn hoặc nội dung...") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Xoá từ khoá")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(50),
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp)
-        )
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Tìm hội thoại hoặc tin nhắn...") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Xoá từ khoá")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.weight(1f)
+            )
+            FilledTonalIconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showCreateGroupSheet = true
+                },
+                modifier = Modifier.size(50.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GroupAdd,
+                    contentDescription = "Tạo nhóm trò chuyện"
+                )
+            }
+        }
 
         LattePullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -547,7 +579,27 @@ private fun ConversationListView(
                             .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        UserAvatar(user = conv.partner, size = 52.dp, showOnlineBadge = true)
+                        val convMeta = convMetaById[conv.id]
+                        val convAccent = ChatThemePalette.accentColor(convMeta?.themeColorHex ?: conv.themeColorHex, MaterialTheme.colorScheme.primary)
+                        val convTitle = conv.displayTitle(convMeta)
+                        if (conv.isGroup) {
+                            Surface(
+                                shape = CircleShape,
+                                color = convAccent.copy(alpha = 0.16f),
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Groups,
+                                        contentDescription = convTitle,
+                                        tint = convAccent,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            UserAvatar(user = conv.partner, size = 52.dp, showOnlineBadge = true)
+                        }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -556,10 +608,14 @@ private fun ConversationListView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = conv.partner.displayName,
+                                    text = convTitle,
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold
+                                    fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = remember(conv.lastUpdatedEpochMs, refreshTick) { TimeFormatters.relativeTimeVi(conv.lastUpdatedEpochMs) },
                                     style = MaterialTheme.typography.labelSmall,
@@ -567,10 +623,11 @@ private fun ConversationListView(
                                 )
                             }
                             Spacer(modifier = Modifier.height(3.dp))
-                            val isPartnerTypingInList = convMetaById[conv.id]?.typingByUid?.get(conv.partner.uid) == true
+                            val typingOtherCount = convMeta?.typingByUid?.count { (u, isT) -> isT && u != currentUser.uid } ?: 0
+                            val isPartnerTypingInList = typingOtherCount > 0
                             Text(
                                 text = when {
-                                    isPartnerTypingInList -> "Đang nhập..."
+                                    isPartnerTypingInList -> if (typingOtherCount > 1) "$typingOtherCount người đang nhập..." else "Đang nhập..."
                                     matchedSnippet != null -> "Khớp tin nhắn: $matchedSnippet"
                                     else -> conv.lastMessagePreview
                                 },
@@ -578,7 +635,7 @@ private fun ConversationListView(
                                 fontStyle = if (isPartnerTypingInList) FontStyle.Italic else FontStyle.Normal,
                                 fontWeight = if (isPartnerTypingInList) FontWeight.Medium else FontWeight.Normal,
                                 color = if (isPartnerTypingInList || matchedSnippet != null) {
-                                    MaterialTheme.colorScheme.primary
+                                    convAccent
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -611,7 +668,7 @@ private fun ConversationListView(
 
                         if (conv.unreadCount > 0) {
                             Spacer(modifier = Modifier.width(6.dp))
-                            Badge(containerColor = MaterialTheme.colorScheme.primary) {
+                            Badge(containerColor = convAccent, contentColor = ChatThemePalette.onAccentColor(convAccent)) {
                                 Text(
                                     text = conv.unreadCount.toString(),
                                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -660,12 +717,21 @@ private fun ConversationListView(
 
     deleteTargetConv?.let { target ->
         ExpressiveZoomAlertDialog(
-            title = "Xoá hội thoại với ${target.partner.displayName}?",
-            text = "Cuộc trò chuyện sẽ bị xoá khỏi danh sách tin nhắn của bạn. Bạn vẫn có thể bắt đầu nhắn tin lại sau này.",
+            title = if (target.isGroup) "Xoá nhóm \"${target.displayTitle(convMetaById[target.id])}\" khỏi danh sách?" else "Xoá hội thoại với ${target.displayTitle(convMetaById[target.id])}?",
+            text = "Cuộc trò chuyện sẽ bị xoá khỏi danh sách tin nhắn của bạn. Bạn vẫn có thể mở lại sau này.",
             confirmText = "Xoá",
             confirmColor = MaterialTheme.colorScheme.error,
             onConfirm = { onDeleteConversation(target) },
             onDismiss = { deleteTargetConv = null }
+        )
+    }
+
+    if (showCreateGroupSheet) {
+        CreateGroupModalSheet(
+            currentUser = currentUser,
+            allUsers = allUsers,
+            onCreateGroup = onCreateGroup,
+            onDismiss = { showCreateGroupSheet = false }
         )
     }
 }
@@ -739,7 +805,21 @@ private fun ChatRoomView(
             highlightedMsgId = null
         }
     }
-    val isPartnerTyping = convMeta?.typingByUid?.get(conversation.partner.uid) == true
+    val chatThemeHex = convMeta?.themeColorHex ?: conversation.themeColorHex
+    val chatAccent = ChatThemePalette.accentColor(chatThemeHex, MaterialTheme.colorScheme.primary)
+    val chatOnAccent = ChatThemePalette.onAccentColor(chatAccent)
+    val typingOthersUids = convMeta?.typingByUid?.filter { (u, v) -> v && u != currentUser.uid }?.keys.orEmpty()
+    val isPartnerTyping = typingOthersUids.isNotEmpty()
+    val typingLabelText = when {
+        typingOthersUids.size > 1 -> "${typingOthersUids.size} người đang nhập..."
+        typingOthersUids.size == 1 && conversation.isGroup -> {
+            val tUid = typingOthersUids.first()
+            val tName = messages.lastOrNull { it.sender.uid == tUid }?.sender?.displayName
+                ?.let { conversation.effectiveNameFor(tUid, it, convMeta) } ?: "Ai đó"
+            "$tName đang nhập..."
+        }
+        else -> "Đang nhập..."
+    }
     val partnerDeliveredAt = convMeta?.deliveredAtByUid?.get(conversation.partner.uid) ?: 0L
     val partnerSeenAt = convMeta?.seenAtByUid?.get(conversation.partner.uid) ?: 0L
     val lastMyMsgId = remember(messages, currentUser.uid) {
@@ -862,6 +942,12 @@ private fun ChatRoomView(
             items(messages, key = { it.id }, contentType = { it.type }) { msg ->
                 val isMe = msg.sender.uid == currentUser.uid
                 val isSending = msg.id in sendingMessageIds
+                val groupSeenCount = if (conversation.isGroup && isMe) {
+                    convMeta?.seenAtByUid?.count { (u, ts) -> u != currentUser.uid && ts >= msg.createdAtEpochMs && ts > 0L } ?: 0
+                } else 0
+                val groupDeliveredCount = if (conversation.isGroup && isMe) {
+                    convMeta?.deliveredAtByUid?.count { (u, ts) -> u != currentUser.uid && ts >= msg.createdAtEpochMs && ts > 0L } ?: 0
+                } else 0
                 val receiptStatus: MessageReceiptStatus? = if (
                     isMe &&
                     msg.type != MessageType.SYSTEM &&
@@ -870,15 +956,25 @@ private fun ChatRoomView(
                 ) {
                     when {
                         isSending -> MessageReceiptStatus.SENDING
-                        partnerSeenAt >= msg.createdAtEpochMs && partnerSeenAt > 0L -> MessageReceiptStatus.SEEN
-                        partnerDeliveredAt >= msg.createdAtEpochMs && partnerDeliveredAt > 0L -> MessageReceiptStatus.DELIVERED
+                        conversation.isGroup && groupSeenCount > 0 -> MessageReceiptStatus.SEEN
+                        conversation.isGroup && groupDeliveredCount > 0 -> MessageReceiptStatus.DELIVERED
+                        !conversation.isGroup && partnerSeenAt >= msg.createdAtEpochMs && partnerSeenAt > 0L -> MessageReceiptStatus.SEEN
+                        !conversation.isGroup && partnerDeliveredAt >= msg.createdAtEpochMs && partnerDeliveredAt > 0L -> MessageReceiptStatus.DELIVERED
                         else -> MessageReceiptStatus.SENT
                     }
                 } else null
+                val senderEffectiveName = conversation.effectiveNameFor(msg.sender.uid, msg.sender.displayName, convMeta)
                 Box(modifier = Modifier.animateItem()) {
                     ChatMessageBubble(
                     message = msg,
                     isMe = isMe,
+                    isGroup = conversation.isGroup,
+                    senderEffectiveName = senderEffectiveName,
+                    chatAccent = chatAccent,
+                    chatOnAccent = chatOnAccent,
+                    groupSeenCount = groupSeenCount,
+                    convMeta = convMeta,
+                    conversation = conversation,
                     currentUserUid = currentUser.uid,
                     partner = conversation.partner,
                     receiptStatus = receiptStatus,
@@ -947,7 +1043,7 @@ private fun ChatRoomView(
                         val items = mediaMessages.map { m ->
                             ViewerImageItem(
                                 url = m.mediaUrl,
-                                senderName = m.sender.displayName,
+                                senderName = conversation.effectiveNameFor(m.sender.uid, m.sender.displayName, convMeta),
                                 subtitle = TimeFormatters.relativeTimeVi(m.createdAtEpochMs),
                                 isGif = m.type == MessageType.GIF
                             )
@@ -966,6 +1062,9 @@ private fun ChatRoomView(
                 item(key = "partner_typing_indicator", contentType = "typing") {
                     TypingIndicatorBubble(
                         partner = conversation.partner,
+                        labelText = typingLabelText,
+                        isGroup = conversation.isGroup,
+                        accentColor = chatAccent,
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -1020,7 +1119,7 @@ private fun ChatRoomView(
                         val targetLabel = if (target.sender.uid == currentUser.uid) {
                             "Đang trả lời chính bạn"
                         } else {
-                            "Đang trả lời ${target.sender.displayName}"
+                            "Đang trả lời ${conversation.effectiveNameFor(target.sender.uid, target.sender.displayName, convMeta)}"
                         }
                         val targetPreview = formatChatReplySnippet(target)
                         Surface(
@@ -1041,7 +1140,7 @@ private fun ChatRoomView(
                                         .width(3.dp)
                                         .height(34.dp)
                                         .clip(RoundedCornerShape(50))
-                                        .background(MaterialTheme.colorScheme.primary)
+                                        .background(chatAccent)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 if (!target.isRecalled && target.mediaUrl.isNotBlank() &&
@@ -1073,7 +1172,7 @@ private fun ChatRoomView(
                                         text = targetLabel,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = chatAccent,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1111,8 +1210,9 @@ private fun ChatRoomView(
                         onValueChange = { inputText = it },
                         placeholder = replyTargetMsg?.let {
                             if (it.sender.uid == currentUser.uid) "Trả lời chính bạn..."
-                            else "Trả lời ${it.sender.displayName}..."
+                            else "Trả lời ${conversation.effectiveNameFor(it.sender.uid, it.sender.displayName, convMeta)}..."
                         } ?: "Nhắn tin hoặc dán GIF/Sticker từ bàn phím...",
+                        focusAccent = chatAccent,
                         focusRequestTick = focusRequestTick,
                         onMediaReceived = { uri, mimeHint, releasePerm ->
                             val currentReply = replyTargetMsg
@@ -1124,6 +1224,10 @@ private fun ChatRoomView(
                     Spacer(modifier = Modifier.width(8.dp))
                     FilledTonalIconButton(
                         enabled = inputText.isNotBlank(),
+                        colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = if (inputText.isNotBlank()) chatAccent else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = if (inputText.isNotBlank()) chatOnAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
                         onClick = {
                             val textToSend = inputText.trim()
                             val currentReply = replyTargetMsg
@@ -1173,7 +1277,7 @@ private fun ChatRoomView(
         } else ""
         ExpressiveZoomAlertDialog(
             title = "Thông tin tin nhắn",
-            text = "Người gửi: ${if (isMine) "Bạn" else msg.sender.displayName}\nLoại: $typeLabel\nThời gian: ${TimeFormatters.fullDateTimeVi(msg.createdAtEpochMs)}$statusLine",
+            text = "Người gửi: ${if (isMine) "Bạn" else conversation.effectiveNameFor(msg.sender.uid, msg.sender.displayName, convMeta)}\nLoại: $typeLabel\nThời gian: ${TimeFormatters.fullDateTimeVi(msg.createdAtEpochMs)}$statusLine",
             confirmText = "Đóng",
             dismissText = "",
             onConfirm = {},
@@ -1560,6 +1664,13 @@ private fun getCopyableMessageText(msg: ChatMessage): String {
 private fun ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
+    isGroup: Boolean = false,
+    senderEffectiveName: String = "",
+    chatAccent: Color = MaterialTheme.colorScheme.primary,
+    chatOnAccent: Color = MaterialTheme.colorScheme.onPrimary,
+    groupSeenCount: Int = 0,
+    convMeta: ConversationMetaState? = null,
+    conversation: ChatConversation? = null,
     currentUserUid: String = "",
     partner: UserProfile = UserProfile(),
     receiptStatus: MessageReceiptStatus? = null,
@@ -1758,11 +1869,18 @@ private fun ChatMessageBubble(
                     originalMsg?.let { formatChatReplySnippet(it) }
                         ?: message.replyToPreview.ifBlank { "Tin nhắn" }
                 }
+                val effSender = senderEffectiveName.ifBlank { message.sender.displayName }
+                val effReplyTarget = if (conversation != null) {
+                    conversation.effectiveNameFor(message.replyToSenderUid, message.replyToSenderName.ifBlank { partner.displayName }, convMeta)
+                } else {
+                    message.replyToSenderName.ifBlank { partner.displayName }
+                }
                 val repliedLabel = when {
                     isMe && message.replyToSenderUid == message.sender.uid -> "Bạn đã trả lời chính mình"
-                    isMe -> "Bạn đã trả lời ${message.replyToSenderName.ifBlank { partner.displayName }}"
-                    message.replyToSenderUid == partner.uid -> "${message.sender.displayName} đã trả lời chính mình"
-                    else -> "${message.sender.displayName} đã trả lời bạn"
+                    isMe -> "Bạn đã trả lời $effReplyTarget"
+                    message.replyToSenderUid == message.sender.uid -> "$effSender đã trả lời chính mình"
+                    message.replyToSenderUid == currentUserUid -> "$effSender đã trả lời bạn"
+                    else -> "$effSender đã trả lời $effReplyTarget"
                 }
                 Column(
                     horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
@@ -1830,6 +1948,24 @@ private fun ChatMessageBubble(
                 }
             }
 
+            if (isGroup && !isMe) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
+                ) {
+                    UserAvatar(user = message.sender, size = 18.dp, showOnlineBadge = false)
+                    Text(
+                        text = senderEffectiveName.ifBlank { message.sender.displayName },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = chatAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             // Box neo Menu nhấn giữ xếp dọc ngay bên cạnh bong bóng tin nhắn
             Box(contentAlignment = if (isMe) Alignment.TopEnd else Alignment.TopStart) {
                 when (message.type) {
@@ -1853,6 +1989,14 @@ private fun ChatMessageBubble(
                                         contentDescription = message.stickerLabel.ifBlank { "Sticker" },
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize()
+                                    )
+                                    stickerMedia.isCleared -> Text(
+                                        text = "Đã dọn khỏi bộ nhớ máy",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontStyle = FontStyle.Italic,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(8.dp)
                                     )
                                     else -> Text(
                                         text = "Không tải được Sticker",
@@ -2137,7 +2281,7 @@ private fun ChatMessageBubble(
                     MessageType.TEXT -> {
                         Surface(
                             shape = bubbleShape,
-                            color = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = if (isMe) chatAccent else MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
                                 .widthIn(max = 285.dp)
                                 .combinedClickable(onClick = {}, onLongClick = onLongPress)
@@ -2145,7 +2289,7 @@ private fun ChatMessageBubble(
                             Text(
                                 text = message.text,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                color = if (isMe) chatOnAccent else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                             )
                         }
@@ -2195,7 +2339,7 @@ private fun ChatMessageBubble(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Reply,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = chatAccent
                             )
                         },
                         onClick = onReplyAction
@@ -2209,7 +2353,7 @@ private fun ChatMessageBubble(
                                 imageVector = Icons.Rounded.ContentCopy,
                                 contentDescription = null,
                                 tint = if (copyableText.isNotBlank()) {
-                                    MaterialTheme.colorScheme.primary
+                                    chatAccent
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                                 }
@@ -2238,7 +2382,7 @@ private fun ChatMessageBubble(
                             Icon(
                                 imageVector = Icons.Rounded.Menu,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = chatAccent
                             )
                         },
                         onClick = onInfoAction
@@ -2308,18 +2452,20 @@ private fun ChatMessageBubble(
                             )
                         }
                         MessageReceiptStatus.SEEN -> {
-                            UserAvatar(user = partner, size = 14.dp, showOnlineBadge = false)
+                            if (!isGroup) {
+                                UserAvatar(user = partner, size = 14.dp, showOnlineBadge = false)
+                            }
                             Icon(
                                 imageVector = Icons.Rounded.DoneAll,
                                 contentDescription = "Đã xem",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = chatAccent,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "Đã xem",
+                                text = if (isGroup) "Đã xem ($groupSeenCount)" else "Đã xem",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = chatAccent
                             )
                         }
                     }
@@ -2332,6 +2478,9 @@ private fun ChatMessageBubble(
 @Composable
 private fun TypingIndicatorBubble(
     partner: UserProfile,
+    labelText: String = "Đang nhập...",
+    isGroup: Boolean = false,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "typing_dots")
@@ -2358,7 +2507,15 @@ private fun TypingIndicatorBubble(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Start
     ) {
-        UserAvatar(user = partner, size = 26.dp, showOnlineBadge = false)
+        if (isGroup) {
+            Surface(shape = CircleShape, color = accentColor.copy(alpha = 0.16f), modifier = Modifier.size(26.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Groups, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
+                }
+            }
+        } else {
+            UserAvatar(user = partner, size = 26.dp, showOnlineBadge = false)
+        }
         Spacer(modifier = Modifier.width(8.dp))
         Surface(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
@@ -2380,9 +2537,9 @@ private fun TypingIndicatorBubble(
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "Đang nhập...",
+                    text = labelText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = accentColor
                 )
             }
         }
@@ -2407,6 +2564,7 @@ private fun KeyboardAwareChatInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    focusAccent: Color = MaterialTheme.colorScheme.primary,
     focusRequestTick: Int,
     onMediaReceived: (uri: Uri, mimeHint: String?, releasePermission: () -> Unit) -> Unit,
     modifier: Modifier = Modifier
@@ -2420,7 +2578,7 @@ private fun KeyboardAwareChatInput(
     val syncingFromCompose = remember { booleanArrayOf(false) }
 
     val textColorArgb = MaterialTheme.colorScheme.onSurface.toArgb()
-    val borderColor = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    val borderColor = if (isFocused) focusAccent else MaterialTheme.colorScheme.outline
     val borderWidth = if (isFocused) 1.5.dp else 1.dp
 
     LaunchedEffect(focusRequestTick) {

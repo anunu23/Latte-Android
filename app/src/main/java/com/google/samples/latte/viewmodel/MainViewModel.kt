@@ -22,6 +22,7 @@ import com.google.samples.latte.util.ImageUploadEncoder
 import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.SharedAudioCloudSync
 import com.google.samples.latte.util.SharedMediaCloudSync
+import com.google.samples.latte.util.VaultCategory
 import com.google.samples.latte.util.YouTubeLinkParser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -537,6 +538,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.setTypingStatus(conversationId, user.uid, isTyping)
     }
 
+    fun markPresence(isOnline: Boolean) {
+        val user = currentUser.value ?: return
+        repository.markUserPresence(user.uid, isOnline)
+    }
+
+    fun createGroupConversation(
+        groupName: String,
+        selectedMembers: List<UserProfile>,
+        onCreated: (ChatConversation) -> Unit
+    ) {
+        val user = currentUser.value ?: return
+        val res = repository.createGroupConversation(user, groupName, selectedMembers)
+        res.onSuccess { conv ->
+            _snackbarMessage.value = "Đã tạo nhóm \"${conv.groupName}\"!"
+            onCreated(conv)
+        }.onFailure { err ->
+            _snackbarMessage.value = err.message ?: "Không tạo được nhóm."
+        }
+    }
+
+    fun renameGroup(conversationId: String, newName: String) {
+        val user = currentUser.value ?: return
+        if (repository.renameGroupConversation(conversationId, user, newName)) {
+            _snackbarMessage.value = "Đã đổi tên nhóm thành \"${newName.trim()}\""
+        }
+    }
+
+    fun addMembersToGroup(conversationId: String, members: List<UserProfile>) {
+        val user = currentUser.value ?: return
+        val res = repository.addMembersToGroup(conversationId, user, members)
+        res.onSuccess { count ->
+            _snackbarMessage.value = "Đã thêm $count thành viên vào nhóm!"
+        }.onFailure { err ->
+            _snackbarMessage.value = err.message ?: "Không thêm được thành viên."
+        }
+    }
+
+    fun leaveGroup(conversationId: String) {
+        val user = currentUser.value ?: return
+        repository.leaveGroupConversation(conversationId, user)
+        _snackbarMessage.value = "Đã rời khỏi nhóm trò chuyện."
+    }
+
+    fun setConversationNickname(conversationId: String, targetUid: String, targetDisplayName: String, nickname: String) {
+        val user = currentUser.value ?: return
+        repository.setConversationNickname(conversationId, user, targetUid, targetDisplayName, nickname)
+    }
+
+    fun setConversationThemeColor(conversationId: String, colorHex: Long, colorLabel: String) {
+        val user = currentUser.value ?: return
+        repository.setConversationThemeColor(conversationId, user, colorHex, colorLabel)
+    }
+
     fun recallMessage(conversationId: String, messageId: String) {
         val user = currentUser.value ?: return
         if (repository.recallMessage(conversationId, messageId, user.uid)) {
@@ -576,28 +630,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val user = currentUser.value ?: return
         val isLocalUri = mediaUrl.startsWith("content://") || mediaUrl.startsWith("file://")
-        if ((type == MessageType.IMAGE || type == MessageType.STICKER) && isLocalUri) {
+        val isDataUriSticker = type == MessageType.STICKER && mediaUrl.startsWith("data:image/", ignoreCase = true)
+        if ((type == MessageType.IMAGE || type == MessageType.STICKER) && (isLocalUri || isDataUriSticker)) {
             viewModelScope.launch {
-                val encoded = if (type == MessageType.STICKER) {
-                    ImageUploadEncoder.encodeStickerUri(getApplication(), mediaUrl)
-                } else {
-                    ImageUploadEncoder.encodeChatImageUri(getApplication(), mediaUrl)
+                val appCtx = getApplication<Application>()
+                val recipients = repository.getChatRecipientUids(convId, user.uid)
+                val bytesPair: Pair<ByteArray, String>? = when {
+                    isDataUriSticker -> {
+                        val comma = mediaUrl.indexOf("base64,")
+                        if (comma != -1) {
+                            val header = mediaUrl.substring(0, comma).lowercase()
+                            val ext = when {
+                                header.contains("gif") -> "gif"
+                                header.contains("webp") -> "webp"
+                                header.contains("png") -> "png"
+                                else -> "jpg"
+                            }
+                            try {
+                                android.util.Base64.decode(mediaUrl.substring(comma + 7), android.util.Base64.DEFAULT) to ext
+                            } catch (_: Exception) { null }
+                        } else null
+                    }
+                    type == MessageType.STICKER -> {
+                        val b = SharedMediaCloudSync.compressChatImageToWebpBytes(appCtx, Uri.parse(mediaUrl), maxDimPx = 280, quality = 78)
+                        b?.let { it to "webp" }
+                    }
+                    else -> {
+                        val b = SharedMediaCloudSync.compressChatImageToWebpBytes(appCtx, Uri.parse(mediaUrl), maxDimPx = 960, quality = 74)
+                        b?.let { it to "webp" }
+                    }
                 }
-                if (encoded.isBlank()) {
-                    _snackbarMessage.value = "Không đọc được ảnh đã chọn"
+                if (bytesPair == null || bytesPair.first.isEmpty()) {
+                    _snackbarMessage.value = "Không đọc được ảnh/sticker đã chọn"
                     return@launch
                 }
-                repository.sendMessage(
-                    conversationId = convId,
-                    sender = user,
-                    type = type,
-                    text = text,
-                    mediaUrl = encoded,
-                    stickerEmoji = stickerEmoji,
-                    stickerLabel = stickerLabel,
-                    attachedTrack = track,
-                    replyToMessage = replyToMessage
+                val (plainBytes, ext) = bytesPair
+                val cat = if (type == MessageType.STICKER) VaultCategory.STICKERS else VaultCategory.IMAGES
+                val mime = "image/$ext"
+                val relayRes = SharedMediaCloudSync.saveAndRelayBytes(
+                    context = appCtx,
+                    plainBytes = plainBytes,
+                    ext = ext,
+                    mimeType = mime,
+                    category = cat,
+                    uploaderUid = user.uid,
+                    recipientUids = recipients,
+                    uploadToCloud = repository.isCloudMode,
+                    onLargeUploadStart = { _snackbarMessage.value = "Đang gửi ảnh lên trung chuyển..." }
                 )
+                relayRes.onSuccess { vaultRelayUrl ->
+                    repository.sendMessage(
+                        conversationId = convId,
+                        sender = user,
+                        type = type,
+                        text = text,
+                        mediaUrl = vaultRelayUrl,
+                        stickerEmoji = stickerEmoji,
+                        stickerLabel = stickerLabel,
+                        attachedTrack = track,
+                        replyToMessage = replyToMessage
+                    )
+                }.onFailure { err ->
+                    _snackbarMessage.value = err.message ?: "Không gửi được ảnh/sticker"
+                }
             }
         } else {
             repository.sendMessage(
@@ -642,13 +737,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarMessage.value = err.message ?: "Không đọc được GIF/Sticker từ bàn phím"
                 return@launch
             }
+            val recipients = repository.getChatRecipientUids(convId, user.uid)
             val uploadRes = SharedMediaCloudSync.prepareAndUploadMedia(
                 context = context,
                 captured = captured,
                 uploaderUid = user.uid,
+                recipientUids = recipients,
                 uploadToCloud = repository.isCloudMode,
                 onLargeUploadStart = {
-                    _snackbarMessage.value = "Đang tải GIF/Sticker lên đồng bộ..."
+                    _snackbarMessage.value = "Đang gửi GIF/Sticker lên trung chuyển..."
                 }
             )
             uploadRes.onSuccess { readyUrl ->
