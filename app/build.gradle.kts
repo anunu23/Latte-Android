@@ -17,8 +17,8 @@ android {
         applicationId = "com.google.samples.latte"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.7.6"
+        versionCode = 32
+        versionName = "1.7.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

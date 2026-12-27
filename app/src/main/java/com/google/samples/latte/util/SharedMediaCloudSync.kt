@@ -227,7 +227,7 @@ object SharedMediaCloudSync {
         }
     }
 
-    suspend fun compressChatImageToWebpBytes(context: Context, uri: Uri, maxDimPx: Int = 960, quality: Int = 74): ByteArray? =
+    suspend fun compressChatImageToWebpBytes(context: Context, uri: Uri, maxDimPx: Int = 1600, quality: Int = 80): ByteArray? =
         withContext(Dispatchers.IO) {
             try {
                 val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -278,7 +278,7 @@ object SharedMediaCloudSync {
                 var bytes = baos.toByteArray()
                 if (bytes.isEmpty()) {
                     baos.reset()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
                     bytes = baos.toByteArray()
                 }
                 if (scaled !== bitmap) scaled.recycle()

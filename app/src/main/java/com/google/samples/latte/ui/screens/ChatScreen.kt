@@ -161,6 +161,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
@@ -2024,11 +2025,14 @@ private fun ChatMessageBubble(
                     }
 
                     MessageType.IMAGE, MessageType.GIF -> {
+                        val configuration = LocalConfiguration.current
+                        val previewHeight = (configuration.screenHeightDp / 6f).dp.coerceIn(116.dp, 160.dp)
+                        val previewWidth = (configuration.screenWidthDp * 0.46f).dp.coerceIn(150.dp, 200.dp)
                         val imgBounds = rememberBoundsHolder()
                         Card(
                             shape = bubbleShape,
                             modifier = Modifier
-                                .widthIn(max = 260.dp)
+                                .width(previewWidth)
                                 .captureBounds(imgBounds)
                                 .combinedClickable(
                                     onClick = { onOpenImage(message, imgBounds.rect) },
@@ -2040,7 +2044,7 @@ private fun ChatMessageBubble(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(190.dp)
+                                    .height(previewHeight)
                                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                             ) {
                                 when {

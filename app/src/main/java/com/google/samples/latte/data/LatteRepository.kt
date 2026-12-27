@@ -4736,7 +4736,6 @@ class LatteRepository(context: Context) {
     companion object {
         const val MAX_GROUP_MEMBERS = 10
         const val LISTEN_INVITE_TIMEOUT_MS = 120_000L
-        const val LISTEN_INVITE_TIMEOUT_MS = 120_000L
         private const val DEFAULT_RTDB_URL =
             "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"
     }

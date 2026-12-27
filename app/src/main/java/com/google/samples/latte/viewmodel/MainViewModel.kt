@@ -656,7 +656,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         b?.let { it to "webp" }
                     }
                     else -> {
-                        val b = SharedMediaCloudSync.compressChatImageToWebpBytes(appCtx, Uri.parse(mediaUrl), maxDimPx = 960, quality = 74)
+                        val b = SharedMediaCloudSync.compressChatImageToWebpBytes(appCtx, Uri.parse(mediaUrl), maxDimPx = 1600, quality = 80)
                         b?.let { it to "webp" }
                     }
                 }
