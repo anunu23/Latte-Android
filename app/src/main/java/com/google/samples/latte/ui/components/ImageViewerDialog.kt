@@ -1,8 +1,10 @@
 package com.google.samples.latte.ui.components
 
 import android.content.Intent
-import android.net.Uri
+import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,8 +80,7 @@ import coil.compose.SubcomposeAsyncImage
 import com.google.samples.latte.ui.theme.LocalMotionProfile
 import android.widget.Toast
 import com.google.samples.latte.ui.theme.MorphingContainerShape
-import com.google.samples.latte.util.LocalMediaVault
-import com.google.samples.latte.util.SharedMediaCloudSync
+import com.google.samples.latte.util.MediaExportHelper
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -147,6 +149,40 @@ fun ImageViewerDialog(
     val canMorphToOrigin = validOrigin != null && pagerState.currentPage == safeInitial && abs(dismissOffsetY.value) < 6f
 
     var resetZoomSignal by remember { mutableStateOf(0) }
+    var isSavingMedia by remember { mutableStateOf(false) }
+    var isSharingMedia by remember { mutableStateOf(false) }
+    var pendingSaveItem by remember { mutableStateOf<ViewerImageItem?>(null) }
+
+    val triggerSaveItem: (ViewerImageItem) -> Unit = { target ->
+        if (!isSavingMedia) {
+            isSavingMedia = true
+            scope.launch {
+                val res = MediaExportHelper.saveToGallery(
+                    context = context,
+                    rawUrl = target.url,
+                    isGifHint = target.isGif
+                )
+                isSavingMedia = false
+                res.onSuccess { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Lưu về máy thất bại.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val legacyStoragePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingSaveItem
+        pendingSaveItem = null
+        if (granted && pending != null) {
+            triggerSaveItem(pending)
+        } else if (!granted) {
+            Toast.makeText(context, "Bạn cần cấp quyền lưu trữ để lưu ảnh về máy.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Dialog(
         onDismissRequest = animatedDismiss,
@@ -301,27 +337,13 @@ fun ImageViewerDialog(
                     }
 
                     IconButton(
+                        enabled = !isSavingMedia,
                         onClick = {
-                            val rawUrl = currentItem.url
-                            if (SharedMediaCloudSync.isSharedMediaUri(rawUrl) || LocalMediaVault.isVaultUri(rawUrl) || rawUrl.startsWith("data:image/", ignoreCase = true)) {
-                                Toast.makeText(context, "Ảnh/GIF nội bộ trong cuộc trò chuyện hiện chỉ xem trực tiếp trên Latte.", Toast.LENGTH_SHORT).show()
-                                return@IconButton
-                            }
-                            val shareIntent = if (rawUrl.startsWith("content://") || rawUrl.startsWith("file://")) {
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = if (currentItem.isGif) "image/gif" else "image/*"
-                                    putExtra(Intent.EXTRA_STREAM, Uri.parse(rawUrl))
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
+                            if (MediaExportHelper.needsLegacyStoragePermission(context)) {
+                                pendingSaveItem = currentItem
+                                legacyStoragePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                             } else {
-                                Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, rawUrl)
-                                }
-                            }
-                            try {
-                                context.startActivity(Intent.createChooser(shareIntent, "Chia sẻ hình ảnh"))
-                            } catch (_: Exception) {
+                                triggerSaveItem(currentItem)
                             }
                         },
                         modifier = Modifier
@@ -329,11 +351,69 @@ fun ImageViewerDialog(
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.12f))
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Chia sẻ ảnh",
-                            tint = Color.White
-                        )
+                        if (isSavingMedia) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = if (currentItem.isGif) "Lưu GIF về máy" else "Lưu ảnh JPG về máy",
+                                tint = Color.White
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    IconButton(
+                        enabled = !isSharingMedia,
+                        onClick = {
+                            isSharingMedia = true
+                            scope.launch {
+                                val res = MediaExportHelper.prepareShareIntent(
+                                    context = context,
+                                    rawUrl = currentItem.url,
+                                    isGifHint = currentItem.isGif
+                                )
+                                isSharingMedia = false
+                                res.onSuccess { shareIntent ->
+                                    try {
+                                        val chooser = Intent.createChooser(
+                                            shareIntent,
+                                            if (currentItem.isGif) "Chia sẻ GIF" else "Chia sẻ hình ảnh"
+                                        ).apply {
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(chooser)
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "Không mở được bảng chia sẻ.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "Không chia sẻ được tệp này.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                    ) {
+                        if (isSharingMedia) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Chia sẻ ảnh",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
             }

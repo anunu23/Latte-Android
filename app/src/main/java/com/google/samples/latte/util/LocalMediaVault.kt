@@ -281,6 +281,7 @@ object LocalMediaVault {
         val cDir = context.applicationContext.cacheDir
         val cacheBytes = dirSizeAndCount(File(cDir, "latte_shared_audio")).first +
             dirSizeAndCount(File(cDir, "latte_shared_media")).first +
+            dirSizeAndCount(File(cDir, "latte_share")).first +
             dirSizeAndCount(File(cDir, "image_cache")).first +
             (cDir.listFiles()?.filter { it.isFile && it.name.endsWith(".tmp") }?.sumOf { it.length() } ?: 0L)
         return StorageUsageInfo(
@@ -305,7 +306,7 @@ object LocalMediaVault {
     fun clearCache(context: Context): Long {
         var freed = 0L
         val cDir = context.applicationContext.cacheDir
-        listOf("latte_shared_audio", "latte_shared_media", "image_cache").forEach { sub ->
+        listOf("latte_shared_audio", "latte_shared_media", "latte_share", "image_cache").forEach { sub ->
             val target = File(cDir, sub)
             if (target.exists()) {
                 target.walkBottomUp().forEach { f ->

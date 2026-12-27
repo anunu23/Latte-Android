@@ -1,5 +1,6 @@
 package com.google.samples.latte.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,6 +23,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import com.google.samples.latte.ui.components.rememberResolvedMediaState
+import com.google.samples.latte.util.MediaExportHelper
 import com.google.samples.latte.util.SharedMediaCloudSync
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -113,6 +115,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
@@ -794,6 +797,35 @@ private fun ChatRoomView(
     var infoTargetMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var highlightedMsgId by remember { mutableStateOf<String?>(null) }
     var mediaConfigVersion by remember { mutableIntStateOf(0) }
+    var pendingSaveMsg by remember { mutableStateOf<ChatMessage?>(null) }
+
+    val triggerSaveChatMedia: (ChatMessage) -> Unit = { targetMsg ->
+        chatScope.launch {
+            val isGif = targetMsg.type == MessageType.GIF
+            val res = MediaExportHelper.saveToGallery(
+                context = context,
+                rawUrl = targetMsg.mediaUrl,
+                isGifHint = isGif
+            )
+            res.onSuccess { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "Lưu về máy thất bại.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val legacyStoragePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingSaveMsg
+        pendingSaveMsg = null
+        if (granted && pending != null) {
+            triggerSaveChatMedia(pending)
+        } else if (!granted) {
+            Toast.makeText(context, "Bạn cần cấp quyền lưu trữ để lưu ảnh về máy.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val startReplyingTo: (ChatMessage) -> Unit = { target ->
         replyTargetMsg = target
@@ -1015,6 +1047,16 @@ private fun ChatRoomView(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         menuTargetMsgId = null
                         recallConfirmMsgId = msg.id
+                    },
+                    onSaveMediaAction = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        menuTargetMsgId = null
+                        if (MediaExportHelper.needsLegacyStoragePermission(context)) {
+                            pendingSaveMsg = msg
+                            legacyStoragePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        } else {
+                            triggerSaveChatMedia(msg)
+                        }
                     },
                     onInfoAction = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1685,6 +1727,7 @@ private fun ChatMessageBubble(
     onSwipeReply: () -> Unit = {},
     onCopyAction: (String) -> Unit = {},
     onRecallAction: () -> Unit = {},
+    onSaveMediaAction: () -> Unit = {},
     onInfoAction: () -> Unit = {},
     onReplyQuoteClick: (String) -> Unit = {},
     onOpenImage: (ChatMessage, Rect?) -> Unit,
@@ -2365,6 +2408,25 @@ private fun ChatMessageBubble(
                         },
                         onClick = { onCopyAction(copyableText) }
                     )
+
+                    if ((message.type == MessageType.IMAGE || message.type == MessageType.GIF) && message.mediaUrl.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (message.type == MessageType.GIF) "Lưu GIF (.gif)" else "Lưu ảnh (.jpg)",
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    tint = chatAccent
+                                )
+                            },
+                            onClick = onSaveMediaAction
+                        )
+                    }
 
                     if (canRecall) {
                         DropdownMenuItem(

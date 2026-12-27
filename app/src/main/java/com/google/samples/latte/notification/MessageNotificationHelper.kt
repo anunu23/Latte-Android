@@ -179,11 +179,9 @@ object MessageNotificationHelper {
 
         val style = NotificationCompat.MessagingStyle(selfPerson)
             .setGroupConversation(conversation.isGroup)
-            .apply {
-                if (conversation.isGroup) {
-                    setConversationTitle(convTitle)
-                }
-            }
+        if (conversation.isGroup) {
+            style.setConversationTitle(convTitle)
+        }
 
         val messagesToShow = recentMessages.takeLast(5)
         if (messagesToShow.isEmpty()) {
