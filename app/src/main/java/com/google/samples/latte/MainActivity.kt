@@ -134,6 +134,8 @@ import com.google.samples.latte.ui.screens.FeedScreen
 import com.google.samples.latte.ui.screens.NotificationsScreen
 import com.google.samples.latte.ui.screens.ProfileScreen
 import com.google.samples.latte.ui.screens.ProfileSettingsSheet
+import com.google.samples.latte.ui.screens.SetupProfileScreen
+import androidx.compose.material3.CircularProgressIndicator
 import com.google.samples.latte.ui.theme.GoogleWindowTransitions
 import com.google.samples.latte.ui.theme.LatteTheme
 import com.google.samples.latte.util.DisplayRefreshRateManager
@@ -273,6 +275,11 @@ fun LatteAppRoot(
     val context = LocalContext.current
     val activity = context as? Activity
     val currentUser by vm.currentUser.collectAsStateWithLifecycle()
+    val pendingSetupUser by vm.pendingSetupUser.collectAsStateWithLifecycle()
+    val isCheckingSession by vm.isCheckingSession.collectAsStateWithLifecycle()
+    val allUsers by vm.allUsers.collectAsStateWithLifecycle()
+    val isSavingSetup by vm.isSavingSetup.collectAsStateWithLifecycle()
+    val setupErrorMessage by vm.setupErrorMessage.collectAsStateWithLifecycle()
     val posts by vm.posts.collectAsStateWithLifecycle()
     val conversations by vm.conversations.collectAsStateWithLifecycle()
     val messagesByConv by vm.messagesByConv.collectAsStateWithLifecycle()
@@ -372,15 +379,60 @@ fun LatteAppRoot(
         }
     }
 
+    val rootStageKey = when {
+        isCheckingSession -> "checking"
+        currentUser != null -> "home"
+        pendingSetupUser != null -> "setup"
+        else -> "auth"
+    }
+
     AnimatedContent(
-        targetState = currentUser,
-        contentKey = { it != null },
+        targetState = rootStageKey,
         transitionSpec = {
-            GoogleWindowTransitions.authToHomeTransition(enteringHome = targetState != null, motion = motion)
+            GoogleWindowTransitions.authToHomeTransition(enteringHome = targetState == "home", motion = motion)
         },
         label = "auth_to_home_window"
-    ) { loggedInUser ->
-        if (loggedInUser == null) {
+    ) { stage ->
+        val loggedInUser = currentUser
+        val setupTarget = pendingSetupUser
+        if (stage == "checking") {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Đang đồng bộ tài khoản Latte...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else if (stage == "setup" && setupTarget != null) {
+            Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                        .imePadding()
+                ) {
+                    SetupProfileScreen(
+                        pendingUser = setupTarget,
+                        isSaving = isSavingSetup,
+                        errorMessage = setupErrorMessage,
+                        onCheckUsernameAvailability = { vm.checkUsernameAvailability(it) },
+                        onSubmit = { name, uname -> vm.completeProfileSetup(name, uname) },
+                        onSignOut = { vm.signOut(context) },
+                        onClearError = { vm.clearSetupError() }
+                    )
+                }
+            }
+        } else if (loggedInUser == null) {
             Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { innerPadding ->
                 Box(
                     modifier = Modifier
@@ -825,15 +877,14 @@ fun LatteAppRoot(
                                     conv?.let { vm.repository.markConversationRead(it.id) }
                                 },
                                 onSendMessage = { convId, type, text, mediaUrl, sEmoji, sLabel, track ->
-                                    vm.repository.sendMessage(
-                                        conversationId = convId,
-                                        sender = loggedInUser,
+                                    vm.sendChatMessage(
+                                        convId = convId,
                                         type = type,
                                         text = text,
                                         mediaUrl = mediaUrl,
                                         stickerEmoji = sEmoji,
                                         stickerLabel = sLabel,
-                                        attachedTrack = track
+                                        track = track
                                     )
                                 },
                                 onToggleReaction = { convId, msgId, emoji ->
@@ -879,6 +930,11 @@ fun LatteAppRoot(
                             MainTab.CONNECT -> {
                             ConnectScreen(
                                 currentUser = loggedInUser,
+                                allUsers = allUsers,
+                                friendshipsByUser = friendshipsByUser,
+                                blockedByUser = blockedByUser,
+                                outgoingFriendRequests = outgoingFriendRequests,
+                                incomingFriendRequests = incomingFriendRequests,
                                 listeningBoxes = listeningBoxes,
                                 isResolvingLink = isResolvingLink,
                                 onCreateBox = { url, vibe, note, onCreated ->
@@ -966,6 +1022,13 @@ fun LatteAppRoot(
                                     val conv = vm.repository.startOrOpenDirectChat(partner)
                                     activeChatConvId = conv.id
                                     switchToTab(MainTab.CHAT)
+                                },
+                                onOpenUserProfile = { target, origin -> openProfile(target, origin) },
+                                onSendFriendRequest = { target -> vm.sendFriendRequest(target) },
+                                onCancelFriendRequest = { target -> vm.cancelFriendRequest(target) },
+                                onAcceptFriendRequest = { requester ->
+                                    ActivityNotificationHelper.cancelByRequester(context, notifications, requester.uid)
+                                    vm.acceptFriendRequest(requester)
                                 },
                                 isRefreshingBoxes = isRefreshingConnect,
                                 onRefreshBoxes = { vm.refreshListeningBoxes() },
@@ -1111,12 +1174,12 @@ fun LatteAppRoot(
             } // đóng Box nền mờ lùi nhẹ khi phóng to trang cá nhân
 
             val activeProfileUid = viewingProfileUid ?: retainedProfileUid
-            val activeProfileUser = remember(activeProfileUid, loggedInUser, posts, conversations, listeningBoxes, friendshipsByUser) {
+            val activeProfileUser = remember(activeProfileUid, loggedInUser, allUsers, posts, conversations, listeningBoxes, friendshipsByUser) {
                 activeProfileUid?.let { uid ->
                     if (uid == loggedInUser.uid) loggedInUser else vm.resolveUserProfile(uid)
                 }
             }
-            val activeProfileFriends = remember(activeProfileUser?.uid, friendshipsByUser, blockedByUser, loggedInUser, posts, conversations) {
+            val activeProfileFriends = remember(activeProfileUser?.uid, allUsers, friendshipsByUser, blockedByUser, loggedInUser, posts, conversations) {
                 activeProfileUser?.let { vm.repository.getFriendsOf(it.uid) }.orEmpty()
             }
             val activeFriendshipStatus = remember(activeProfileUser?.uid, loggedInUser.uid, friendshipsByUser, blockedByUser, outgoingFriendRequests, incomingFriendRequests) {
@@ -1235,9 +1298,10 @@ fun LatteAppRoot(
                         onUnfriend = { targetUser -> vm.unfriend(targetUser) },
                         onBlockUser = { targetUser -> vm.blockUser(targetUser) },
                         onUnblockUser = { targetUser -> vm.unblockUser(targetUser) },
-                        onUpdateProfile = { name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl ->
-                            vm.updateProfile(name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl)
+                        onUpdateProfile = { name, username, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl ->
+                            vm.updateProfile(name, username, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl)
                         },
+                        onCheckUsernameAvailability = { vm.checkUsernameAvailability(it) },
                         onToggleLike = { postId -> vm.toggleLike(postId) },
                         onAddComment = { postId, text, parentId, replyTo ->
                             vm.commentOnPost(postId, text, parentId, replyTo)

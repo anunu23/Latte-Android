@@ -8,23 +8,26 @@ import androidx.lifecycle.viewModelScope
 import com.google.samples.latte.LatteApp
 import com.google.samples.latte.data.AuthRepository
 import com.google.samples.latte.data.LatteRepository
+import com.google.samples.latte.data.LocalStateStorage
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
-import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.MusicTrack
+import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.util.AudioFileResolver
 import com.google.samples.latte.util.DisplayRefreshRateManager
+import com.google.samples.latte.util.ImageUploadEncoder
+import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.YouTubeLinkParser
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -34,6 +37,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val repository: LatteRepository = latteApp.repository
 
     val currentUser = authRepository.currentUser
+    val pendingSetupUser = authRepository.pendingSetupUser
+    val isCheckingSession = authRepository.isCheckingSession
+    val allUsers = repository.allUsers
     val posts = repository.posts
     val conversations = repository.conversations
     val messagesByConv = repository.messagesByConv
@@ -68,6 +74,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isResolvingLink = MutableStateFlow(false)
     val isResolvingLink: StateFlow<Boolean> = _isResolvingLink.asStateFlow()
 
+    private val _isSavingSetup = MutableStateFlow(false)
+    val isSavingSetup: StateFlow<Boolean> = _isSavingSetup.asStateFlow()
+
+    private val _setupErrorMessage = MutableStateFlow<String?>(null)
+    val setupErrorMessage: StateFlow<String?> = _setupErrorMessage.asStateFlow()
+
     private val _isRefreshingFeed = MutableStateFlow(false)
     val isRefreshingFeed: StateFlow<Boolean> = _isRefreshingFeed.asStateFlow()
 
@@ -90,11 +102,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val notificationsRefreshTick: StateFlow<Long> = _notificationsRefreshTick.asStateFlow()
 
     init {
-        authRepository.checkExistingSession(application)
+        repository.onSyncErrorListener = { msg ->
+            _snackbarMessage.value = msg
+        }
+        restoreExistingSession(application)
+    }
+
+    private fun restoreExistingSession(context: Context) {
+        val fbBase = authRepository.getExistingFirebaseUserBase(context) ?: return
+        val cached = LocalStateStorage.loadCachedCloudProfile(context, fbBase.uid)
+        if (cached != null) {
+            // Vào thẳng Home ngay bằng hồ sơ đệm cục bộ + SQLite RTDB cache (tránh văng ra màn hình Setup khi mở offline)
+            val merged = cached.copy(email = fbBase.email, isOnline = true)
+            authRepository.completeAuthenticatedSession(merged, isDemo = false)
+            repository.attachCloudSession(merged)
+            viewModelScope.launch {
+                val res = repository.fetchCloudUserProfile(fbBase.uid)
+                res.onSuccess { remote ->
+                    if (remote != null && remote.username.isNotBlank()) {
+                        val latest = remote.copy(email = fbBase.email, isOnline = true)
+                        authRepository.completeAuthenticatedSession(latest, isDemo = false)
+                        LocalStateStorage.saveCachedCloudProfile(context, latest)
+                    } else if (remote == null || remote.username.isBlank()) {
+                        // Chỉ đẩy về Setup nếu server xác nhận tài khoản này chưa có username
+                        repository.detachCloudSession(null)
+                        LocalStateStorage.clearCachedCloudProfile(context)
+                        authRepository.requireProfileSetup(fbBase)
+                    }
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            authRepository.setCheckingSession(true)
+            handleFirebaseBaseUser(fbBase)
+            authRepository.setCheckingSession(false)
+        }
+    }
+
+    private suspend fun handleFirebaseBaseUser(fbBase: UserProfile) {
+        _setupErrorMessage.value = null
+        val fetchRes = repository.fetchCloudUserProfile(fbBase.uid)
+        fetchRes.onSuccess { existing ->
+            if (existing != null && existing.username.isNotBlank()) {
+                val merged = existing.copy(email = fbBase.email, isOnline = true)
+                LocalStateStorage.saveCachedCloudProfile(getApplication(), merged)
+                authRepository.completeAuthenticatedSession(merged, isDemo = false)
+                repository.attachCloudSession(merged)
+            } else {
+                val prefill = if (existing != null) {
+                    existing.copy(email = fbBase.email)
+                } else {
+                    fbBase
+                }
+                authRepository.requireProfileSetup(prefill)
+            }
+        }.onFailure { err ->
+            val cached = LocalStateStorage.loadCachedCloudProfile(getApplication(), fbBase.uid)
+            if (cached != null) {
+                val merged = cached.copy(email = fbBase.email, isOnline = true)
+                authRepository.completeAuthenticatedSession(merged, isDemo = false)
+                repository.attachCloudSession(merged)
+                _snackbarMessage.value = "Đang dùng dữ liệu đệm ngoại tuyến — sẽ tự đồng bộ khi có mạng."
+            } else {
+                authRepository.requireProfileSetup(fbBase)
+                _setupErrorMessage.value =
+                    "Không đọc được hồ sơ từ Firebase (${err.message ?: "kiểm tra mạng hoặc Rules"}). Hãy thử lại sau khi Publish Rules."
+            }
+        }
     }
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
+    }
+
+    fun clearSetupError() {
+        _setupErrorMessage.value = null
     }
 
     fun showMessage(msg: String) {
@@ -119,8 +203,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun checkUsernameAvailability(rawUsername: String): Result<Boolean> {
+        val activeUid = currentUser.value?.uid ?: pendingSetupUser.value?.uid ?: ""
+        if (authRepository.isDemoMode) {
+            val normalized = SearchUtils.normalizeUsername(rawUsername)
+            val err = SearchUtils.validateUsername(normalized)
+            if (err != null) return Result.failure(IllegalArgumentException(err))
+            val taken = allUsers.value.any {
+                it.uid != activeUid && SearchUtils.normalizeUsername(it.username) == normalized
+            }
+            return Result.success(!taken)
+        }
+        return repository.isUsernameAvailable(rawUsername, activeUid)
+    }
+
+    fun completeProfileSetup(displayName: String, rawUsername: String) {
+        val base = pendingSetupUser.value ?: return
+        val cleanName = displayName.trim()
+        val cleanUsername = SearchUtils.normalizeUsername(rawUsername)
+        if (cleanName.isBlank()) {
+            _setupErrorMessage.value = "Vui lòng nhập tên hiển thị"
+            return
+        }
+        val err = SearchUtils.validateUsername(cleanUsername)
+        if (err != null) {
+            _setupErrorMessage.value = err
+            return
+        }
+        viewModelScope.launch {
+            _isSavingSetup.value = true
+            _setupErrorMessage.value = null
+            val candidate = base.copy(
+                displayName = cleanName,
+                username = cleanUsername,
+                isOnline = true
+            )
+            val res = repository.saveCloudUserProfile(candidate, previousUsername = base.username)
+            _isSavingSetup.value = false
+            res.onSuccess { saved ->
+                LocalStateStorage.saveCachedCloudProfile(getApplication(), saved)
+                authRepository.completeAuthenticatedSession(saved, isDemo = false)
+                repository.attachCloudSession(saved)
+                _snackbarMessage.value = "Chào mừng ${saved.displayName} (@${saved.username})!"
+            }.onFailure { saveErr ->
+                _setupErrorMessage.value = saveErr.message ?: "Không lưu được hồ sơ, vui lòng thử lại."
+            }
+        }
+    }
+
     fun updateProfile(
         displayName: String,
+        username: String,
         bio: String,
         hometown: String,
         birthDate: String,
@@ -128,17 +261,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         avatarUrl: String,
         coverUrl: String
     ) {
-        val updated = authRepository.updateCurrentUserProfile(
-            displayName = displayName,
-            bio = bio,
-            hometown = hometown,
-            birthDate = birthDate,
-            hobbies = hobbies,
-            avatarUrl = avatarUrl,
-            coverUrl = coverUrl
-        ) ?: return
-        repository.syncAuthorProfile(updated)
-        _snackbarMessage.value = "Đã cập nhật thông tin cá nhân!"
+        val current = currentUser.value ?: return
+        viewModelScope.launch {
+            val encodedAvatar = ImageUploadEncoder.encodeAvatarUri(getApplication(), avatarUrl)
+                .ifBlank { current.avatarUrl }
+            val encodedCover = ImageUploadEncoder.encodeCoverUri(getApplication(), coverUrl)
+
+            if (!authRepository.isDemoMode && repository.isCloudMode) {
+                val candidate = current.copy(
+                    displayName = displayName.trim().ifBlank { current.displayName },
+                    username = SearchUtils.normalizeUsername(username).ifBlank { current.username },
+                    bio = bio.trim(),
+                    hometown = hometown.trim(),
+                    birthDate = birthDate.trim(),
+                    hobbies = hobbies.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                    avatarUrl = encodedAvatar,
+                    coverUrl = encodedCover
+                )
+                val res = repository.saveCloudUserProfile(candidate, previousUsername = current.username)
+                res.onSuccess { saved ->
+                    val updated = authRepository.updateCurrentUserProfile(
+                        displayName = saved.displayName,
+                        username = saved.username,
+                        bio = saved.bio,
+                        hometown = saved.hometown,
+                        birthDate = saved.birthDate,
+                        hobbies = saved.hobbies,
+                        avatarUrl = saved.avatarUrl,
+                        coverUrl = saved.coverUrl
+                    ) ?: return@onSuccess
+                    repository.syncAuthorProfile(updated)
+                    _snackbarMessage.value = "Đã cập nhật trang cá nhân!"
+                }.onFailure { err ->
+                    _snackbarMessage.value = err.message ?: "Không cập nhật được trang cá nhân"
+                }
+            } else {
+                val updated = authRepository.updateCurrentUserProfile(
+                    displayName = displayName,
+                    username = username,
+                    bio = bio,
+                    hometown = hometown,
+                    birthDate = birthDate,
+                    hobbies = hobbies,
+                    avatarUrl = encodedAvatar,
+                    coverUrl = encodedCover
+                ) ?: return@launch
+                repository.syncAuthorProfile(updated)
+                _snackbarMessage.value = "Đã cập nhật thông tin cá nhân!"
+            }
+        }
     }
 
     fun resolveUserProfile(uid: String): UserProfile? {
@@ -148,7 +319,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun ensureInitialFriends(user: UserProfile) {
-        repository.ensureInitialFriendsFor(user)
+        if (authRepository.isDemoMode) {
+            repository.ensureInitialFriendsFor(user)
+        }
     }
 
     fun sendFriendRequest(targetUser: UserProfile) {
@@ -206,21 +379,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signInWithGoogle(activityContext: Context) {
         viewModelScope.launch {
             val result = authRepository.signInWithGoogleGmail(activityContext)
-            result.onFailure { err ->
+            result.onSuccess { fbBase ->
+                authRepository.setCheckingSession(true)
+                handleFirebaseBaseUser(fbBase)
+                authRepository.setCheckingSession(false)
+            }.onFailure { err ->
                 _snackbarMessage.value = err.message ?: "Không thể đăng nhập Google"
             }
         }
     }
 
     fun signInDemoGmail(name: String, email: String) {
-        authRepository.signInDemoGmail(name, email)
-        _snackbarMessage.value = "Chào mừng $name đã đăng nhập!"
+        val profile = authRepository.signInDemoGmail(name, email)
+        val restored = repository.attachDemoSession(profile)
+        authRepository.completeAuthenticatedSession(restored, isDemo = true)
+        _snackbarMessage.value = "Chào mừng ${restored.displayName} (@${restored.username})!"
     }
 
     fun signOut(context: Context) {
         viewModelScope.launch {
+            val uid = currentUser.value?.uid ?: pendingSetupUser.value?.uid
             currentUser.value?.let { repository.leaveActiveSyncRoom(it) }
+            repository.detachCloudSession(uid)
             authRepository.signOut(context)
+            _setupErrorMessage.value = null
         }
     }
 
@@ -236,13 +418,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     addedByUid = user.uid,
                     addedByName = user.displayName
                 ).getOrNull()
-                _isResolvingLink.value = false
                 if (track == null) {
+                    _isResolvingLink.value = false
                     _snackbarMessage.value = "Link YouTube / YT Music không hợp lệ!"
                     return@launch
                 }
             }
-            repository.createPost(user, text, imageUrls, track)
+            val encodedImages = if (imageUrls.isNotEmpty() && repository.isCloudMode) {
+                _isResolvingLink.value = true
+                imageUrls.mapNotNull { raw ->
+                    ImageUploadEncoder.encodePostImageUri(getApplication(), raw).takeIf { it.isNotBlank() }
+                }
+            } else if (imageUrls.isNotEmpty()) {
+                _isResolvingLink.value = true
+                imageUrls.mapNotNull { raw ->
+                    ImageUploadEncoder.encodePostImageUri(getApplication(), raw).takeIf { it.isNotBlank() }
+                }
+            } else {
+                imageUrls
+            }
+            _isResolvingLink.value = false
+
+            repository.createPost(user, text, encodedImages, track)
             _snackbarMessage.value = "Đã đăng lên Bảng tin!"
         }
     }
@@ -329,6 +526,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // CHAT & SYNCED MUSIC
+    fun sendChatMessage(
+        convId: String,
+        type: MessageType,
+        text: String,
+        mediaUrl: String,
+        stickerEmoji: String,
+        stickerLabel: String,
+        track: MusicTrack?
+    ) {
+        val user = currentUser.value ?: return
+        if (type == MessageType.IMAGE &&
+            (mediaUrl.startsWith("content://") || mediaUrl.startsWith("file://"))
+        ) {
+            viewModelScope.launch {
+                val encoded = ImageUploadEncoder.encodeChatImageUri(getApplication(), mediaUrl)
+                if (encoded.isBlank()) {
+                    _snackbarMessage.value = "Không đọc được ảnh đã chọn"
+                    return@launch
+                }
+                repository.sendMessage(
+                    conversationId = convId,
+                    sender = user,
+                    type = type,
+                    text = text,
+                    mediaUrl = encoded,
+                    stickerEmoji = stickerEmoji,
+                    stickerLabel = stickerLabel,
+                    attachedTrack = track
+                )
+            }
+        } else {
+            repository.sendMessage(
+                conversationId = convId,
+                sender = user,
+                type = type,
+                text = text,
+                mediaUrl = mediaUrl,
+                stickerEmoji = stickerEmoji,
+                stickerLabel = stickerLabel,
+                attachedTrack = track
+            )
+            if (type == MessageType.VIDEO && repository.isCloudMode && mediaUrl.startsWith("content://")) {
+                _snackbarMessage.value = "Video từ máy hiện chỉ xem được trên thiết bị của bạn (cần Firebase Storage để gửi qua mạng)."
+            }
+        }
+    }
+
     fun addYoutubeTrackToChatSync(
         conversation: ChatConversation,
         rawUrl: String,
@@ -488,15 +732,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var demoIncomingCursor = 0
     private var demoActivityCursor = 0
 
-    /**
-     * Hẹn giờ gửi 1 thông báo hoạt động mẫu sau delayMs để test:
-     * lần lượt xoay vòng Lời mời kết bạn, Thích bài viết, Thích ảnh, Bình luận và Chia sẻ bài viết.
-     */
     fun scheduleDemoActivityNotification(delayMs: Long = 3000L) {
         viewModelScope.launch {
             delay(delayMs)
             val me = currentUser.value ?: return@launch
-            val sampleUsers = repository.getAllSampleUsers()
+            val sampleUsers = repository.getAllSampleUsers().filter { it.uid != me.uid }
+            if (sampleUsers.isEmpty()) return@launch
             val samplePost = repository.posts.value.firstOrNull { it.imageUrls.isNotEmpty() }
                 ?: repository.posts.value.firstOrNull()
             val sampleImage = samplePost?.imageUrls?.firstOrNull()
@@ -505,72 +746,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val step = demoActivityCursor % 5
             demoActivityCursor++
 
+            val actor = sampleUsers[step % sampleUsers.size]
             when (step) {
                 0 -> {
-                    val candidate = sampleUsers.firstOrNull {
-                        !repository.isBlocked(me.uid, it.uid) &&
-                            it.uid !in repository.friendshipsByUser.value[me.uid].orEmpty()
-                    } ?: sampleUsers.firstOrNull { !repository.isBlocked(me.uid, it.uid) }
-                    if (candidate != null && candidate.uid !in repository.friendshipsByUser.value[me.uid].orEmpty()) {
-                        repository.receiveFriendRequest(fromUser = candidate, toUser = me)
-                    } else if (candidate != null) {
+                    if (actor.uid !in repository.friendshipsByUser.value[me.uid].orEmpty()) {
+                        repository.receiveFriendRequest(fromUser = actor, toUser = me)
+                    } else {
                         repository.pushActivityNotification(
                             type = NotificationType.POST_LIKE,
-                            actor = candidate,
+                            actor = actor,
                             targetPostId = samplePost?.id,
                             previewText = samplePost?.text?.take(70).orEmpty(),
                             previewImageUrl = sampleImage
                         )
                     }
                 }
-                1 -> {
-                    val actor = sampleUsers.getOrNull(0) ?: return@launch
-                    repository.pushActivityNotification(
-                        type = NotificationType.POST_LIKE,
-                        actor = actor,
-                        targetPostId = samplePost?.id,
-                        previewText = samplePost?.text?.take(70).orEmpty(),
-                        previewImageUrl = sampleImage
-                    )
-                }
-                2 -> {
-                    val actor = sampleUsers.getOrNull(2) ?: return@launch
-                    repository.pushActivityNotification(
-                        type = NotificationType.PHOTO_LIKE,
-                        actor = actor,
-                        targetPostId = samplePost?.id,
-                        previewText = "Ảnh nổi bật trong album của bạn",
-                        previewImageUrl = sampleImage
-                    )
-                }
-                3 -> {
-                    val actor = sampleUsers.getOrNull(1) ?: return@launch
-                    repository.pushActivityNotification(
-                        type = NotificationType.COMMENT,
-                        actor = actor,
-                        targetPostId = samplePost?.id,
-                        previewText = "Bài nhạc này nghe chill cực kỳ luôn cậu ơi! 🎧",
-                        previewImageUrl = sampleImage
-                    )
-                }
-                else -> {
-                    val actor = sampleUsers.getOrNull(3) ?: return@launch
-                    repository.pushActivityNotification(
-                        type = NotificationType.POST_SHARE,
-                        actor = actor,
-                        targetPostId = samplePost?.id,
-                        previewText = samplePost?.text?.take(70).orEmpty(),
-                        previewImageUrl = sampleImage
-                    )
-                }
+                1 -> repository.pushActivityNotification(
+                    type = NotificationType.POST_LIKE,
+                    actor = actor,
+                    targetPostId = samplePost?.id,
+                    previewText = samplePost?.text?.take(70).orEmpty(),
+                    previewImageUrl = sampleImage
+                )
+                2 -> repository.pushActivityNotification(
+                    type = NotificationType.PHOTO_LIKE,
+                    actor = actor,
+                    targetPostId = samplePost?.id,
+                    previewText = "Ảnh nổi bật trong album của bạn",
+                    previewImageUrl = sampleImage
+                )
+                3 -> repository.pushActivityNotification(
+                    type = NotificationType.COMMENT,
+                    actor = actor,
+                    targetPostId = samplePost?.id,
+                    previewText = "Bài nhạc này nghe chill cực kỳ luôn cậu ơi! 🎧",
+                    previewImageUrl = sampleImage
+                )
+                else -> repository.pushActivityNotification(
+                    type = NotificationType.POST_SHARE,
+                    actor = actor,
+                    targetPostId = samplePost?.id,
+                    previewText = samplePost?.text?.take(70).orEmpty(),
+                    previewImageUrl = sampleImage
+                )
             }
         }
     }
 
-    /**
-     * Hẹn giờ gửi 1 tin nhắn mẫu đến sau delayMs để người dùng kiểm tra thực tế:
-     * banner thông báo heads-up, tên người gửi, nội dung, nút Trả lời trực tiếp và Mở tin nhắn.
-     */
     fun scheduleDemoIncomingNotification(delayMs: Long = 3000L) {
         viewModelScope.launch {
             delay(delayMs)

@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AssistChip
@@ -124,6 +125,7 @@ import com.google.samples.latte.ui.components.MusicSourceBadge
 import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
+import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.TimeFormatters
 
 private enum class MusicSyncSourceChoice {
@@ -231,6 +233,7 @@ fun ChatScreen(
         ) {
             ConversationListView(
                 conversations = conversations,
+                messagesByConv = messagesByConv,
                 syncRooms = syncRooms,
                 isRefreshing = isRefreshingConversations,
                 refreshTick = refreshTick,
@@ -313,6 +316,7 @@ fun ChatScreen(
 @Composable
 private fun ConversationListView(
     conversations: List<ChatConversation>,
+    messagesByConv: Map<String, List<ChatMessage>>,
     syncRooms: Map<String, SyncPlaybackState>,
     isRefreshing: Boolean = false,
     refreshTick: Long = 0L,
@@ -321,11 +325,33 @@ private fun ConversationListView(
     onOpenConversation: (ChatConversation, Rect?) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(conversations, query) {
-        if (query.isBlank()) conversations
-        else conversations.filter {
-            it.partner.displayName.contains(query, ignoreCase = true) ||
-                it.lastMessagePreview.contains(query, ignoreCase = true)
+    val filtered = remember(conversations, messagesByConv, query) {
+        if (query.isBlank()) {
+            conversations.map { it to null as String? }
+        } else {
+            conversations.mapNotNull { conv ->
+                val matchPartner = SearchUtils.matchesQuery(conv.partner.displayName, query) ||
+                    SearchUtils.matchesQuery(conv.partner.username, query)
+                val matchPreview = SearchUtils.matchesQuery(conv.lastMessagePreview, query)
+                val matchedMsg = messagesByConv[conv.id].orEmpty()
+                    .asReversed()
+                    .firstOrNull { msg ->
+                        SearchUtils.matchesQuery(msg.text, query) ||
+                            SearchUtils.matchesQuery(msg.stickerLabel, query) ||
+                            SearchUtils.matchesQuery(msg.attachedTrack?.title.orEmpty(), query) ||
+                            SearchUtils.matchesQuery(msg.attachedTrack?.artist.orEmpty(), query)
+                    }
+                if (matchPartner || matchPreview || matchedMsg != null) {
+                    val snippet = if (!matchPartner && !matchPreview && matchedMsg != null) {
+                        matchedMsg.text.ifBlank {
+                            matchedMsg.attachedTrack?.title ?: matchedMsg.stickerLabel
+                        }.takeIf { it.isNotBlank() }
+                    } else null
+                    conv to snippet
+                } else {
+                    null
+                }
+            }
         }
     }
 
@@ -337,8 +363,15 @@ private fun ConversationListView(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Tìm cuộc trò chuyện hoặc bạn bè...") },
+            placeholder = { Text("Tìm người đã nhắn hoặc nội dung...") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    androidx.compose.material3.IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Xoá từ khoá")
+                    }
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(50),
             modifier = Modifier
@@ -353,6 +386,24 @@ private fun ConversationListView(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+        if (filtered.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 48.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Text(
+                    text = if (query.isBlank()) {
+                        "Chưa có cuộc trò chuyện nào. Hãy sang tab Kết nối để tìm người dùng và bắt đầu nhắn tin!"
+                    } else {
+                        "Không tìm thấy cuộc trò chuyện hay tin nhắn khớp "$query". Để tìm người dùng mới, hãy chuyển sang tab Kết nối."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -360,9 +411,9 @@ private fun ConversationListView(
         ) {
             itemsIndexed(
                 items = filtered,
-                key = { _, it -> it.id },
+                key = { _, pair -> pair.first.id },
                 contentType = { _, _ -> "conversation" }
-            ) { _, conv ->
+            ) { _, (conv, matchedSnippet) ->
                 val activeRoom = syncRooms[conv.syncRoomId]
                 val cardInteraction = remember { MutableInteractionSource() }
                 val cardBounds = rememberBoundsHolder()
@@ -408,9 +459,9 @@ private fun ConversationListView(
                             }
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = conv.lastMessagePreview,
+                                text = if (matchedSnippet != null) "Khớp tin nhắn: $matchedSnippet" else conv.lastMessagePreview,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (matchedSnippet != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -450,6 +501,7 @@ private fun ConversationListView(
                     }
                 }
             }
+        }
         }
         }
     }

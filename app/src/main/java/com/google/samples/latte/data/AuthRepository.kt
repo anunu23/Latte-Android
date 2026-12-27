@@ -12,6 +12,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.samples.latte.R
 import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.util.SearchUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,20 +24,54 @@ class AuthRepository {
     private val _currentUser = MutableStateFlow<UserProfile?>(null)
     val currentUser: StateFlow<UserProfile?> = _currentUser.asStateFlow()
 
-    fun checkExistingSession(context: Context) {
-        if (FirebaseApp.getApps(context).isNotEmpty()) {
-            val fbUser = FirebaseAuth.getInstance().currentUser
-            if (fbUser != null) {
-                _currentUser.value = UserProfile(
+    private val _pendingSetupUser = MutableStateFlow<UserProfile?>(null)
+    val pendingSetupUser: StateFlow<UserProfile?> = _pendingSetupUser.asStateFlow()
+
+    private val _isCheckingSession = MutableStateFlow(false)
+    val isCheckingSession: StateFlow<Boolean> = _isCheckingSession.asStateFlow()
+
+    @Volatile
+    var isDemoMode: Boolean = false
+        private set
+
+    fun setCheckingSession(checking: Boolean) {
+        _isCheckingSession.value = checking
+    }
+
+    /**
+     * Trả về thông tin cơ bản từ FirebaseAuth nếu đã đăng nhập trước đó.
+     */
+    fun getExistingFirebaseUserBase(context: Context): UserProfile? {
+        return try {
+            if (FirebaseApp.getApps(context).isNotEmpty()) {
+                val fbUser = FirebaseAuth.getInstance().currentUser ?: return null
+                UserProfile(
                     uid = fbUser.uid,
-                    displayName = fbUser.displayName ?: "Người dùng Gmail",
+                    displayName = fbUser.displayName ?: "Người dùng Latte",
+                    username = "",
                     email = fbUser.email ?: "",
                     avatarUrl = fbUser.photoUrl?.toString()
                         ?: "https://i.pravatar.cc/200?u=${fbUser.uid}",
                     isOnline = true
                 )
+            } else {
+                null
             }
+        } catch (_: Exception) {
+            null
         }
+    }
+
+    fun requireProfileSetup(baseProfile: UserProfile) {
+        isDemoMode = false
+        _currentUser.value = null
+        _pendingSetupUser.value = baseProfile
+    }
+
+    fun completeAuthenticatedSession(profile: UserProfile, isDemo: Boolean) {
+        isDemoMode = isDemo
+        _pendingSetupUser.value = null
+        _currentUser.value = profile
     }
 
     /**
@@ -47,7 +82,7 @@ class AuthRepository {
         if (webClientId.startsWith("YOUR_") || FirebaseApp.getApps(activityContext).isEmpty()) {
             return Result.failure(
                 IllegalStateException(
-                    "Chưa cấu hình google-services.json / Web Client ID. Bạn có thể bấm 'Đăng nhập nhanh Gmail Demo' bên dưới để trải nghiệm ngay toàn bộ tính năng, hoặc thêm google-services.json từ Firebase Console."
+                    "Chưa cấu hình google-services.json / Web Client ID. Bạn có thể bấm 'Chế độ trải nghiệm nhanh Gmail' bên dưới để thử giao diện."
                 )
             )
         }
@@ -81,18 +116,18 @@ class AuthRepository {
                     .await()
 
                 val fbUser = authResult.user
-                    ?: return Result.failure(IllegalStateException("Không đọc được hồ sơ Gmail."))
+                    ?: return Result.failure(IllegalStateException("Không đọc được hồ sơ tài khoản Google."))
 
                 val profile = UserProfile(
                     uid = fbUser.uid,
-                    displayName = fbUser.displayName ?: googleIdTokenCredential.displayName ?: "Google User",
+                    displayName = fbUser.displayName ?: googleIdTokenCredential.displayName ?: "Người dùng Latte",
+                    username = "",
                     email = fbUser.email ?: googleIdTokenCredential.id,
                     avatarUrl = fbUser.photoUrl?.toString()
                         ?: googleIdTokenCredential.profilePictureUri?.toString()
                         ?: "https://i.pravatar.cc/200?u=${fbUser.uid}",
                     isOnline = true
                 )
-                _currentUser.value = profile
                 Result.success(profile)
             } else {
                 Result.failure(IllegalStateException("Loại thông tin xác thực không được hỗ trợ."))
@@ -103,15 +138,17 @@ class AuthRepository {
     }
 
     /**
-     * Chế độ đăng nhập Gmail trải nghiệm tức thì (dành cho kiểm thử UI/Animation trước khi gắn Firebase Key).
+     * Chế độ đăng nhập Gmail trải nghiệm cục bộ (dữ liệu được lưu vào máy qua LocalStateStorage).
      */
     fun signInDemoGmail(customName: String, customGmail: String): UserProfile {
         val cleanEmail = customGmail.trim().ifBlank { "minh.kysu@gmail.com" }
         val cleanName = customName.trim().ifBlank { "Minh Nguyễn" }
         val uid = "gmail_" + UUID.nameUUIDFromBytes(cleanEmail.toByteArray()).toString().take(8)
+        val demoUsername = SearchUtils.suggestUsernameFromName(cleanName, cleanEmail)
         val profile = UserProfile(
             uid = uid,
             displayName = cleanName,
+            username = demoUsername,
             email = cleanEmail,
             avatarUrl = "https://i.pravatar.cc/250?u=$cleanEmail",
             coverUrl = "https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?w=1200",
@@ -121,12 +158,13 @@ class AuthRepository {
             hobbies = listOf("Nghe nhạc Lofi", "Cà phê", "Chụp ảnh"),
             isOnline = true
         )
-        _currentUser.value = profile
+        completeAuthenticatedSession(profile, isDemo = true)
         return profile
     }
 
     fun updateCurrentUserProfile(
         displayName: String,
+        username: String,
         bio: String,
         hometown: String,
         birthDate: String,
@@ -135,8 +173,10 @@ class AuthRepository {
         coverUrl: String
     ): UserProfile? {
         val current = _currentUser.value ?: return null
+        val cleanUsername = SearchUtils.normalizeUsername(username).ifBlank { current.username }
         val updated = current.copy(
             displayName = displayName.trim().ifBlank { current.displayName },
+            username = cleanUsername,
             bio = bio.trim(),
             hometown = hometown.trim(),
             birthDate = birthDate.trim(),
@@ -156,6 +196,9 @@ class AuthRepository {
             CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
         } catch (_: Exception) {
         }
+        LocalStateStorage.clearCachedCloudProfile(context)
+        isDemoMode = false
+        _pendingSetupUser.value = null
         _currentUser.value = null
     }
 }

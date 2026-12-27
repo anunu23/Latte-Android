@@ -4,7 +4,9 @@ import android.content.Context
 import com.google.firebase.FirebaseApp
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import com.google.samples.latte.model.AppNotification
 import com.google.samples.latte.model.ChatConversation
@@ -12,38 +14,80 @@ import com.google.samples.latte.model.ChatMessage
 import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.FriendRequestState
 import com.google.samples.latte.model.FriendshipStatus
-import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicSourceType
 import com.google.samples.latte.model.MusicTrack
+import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.PostComment
 import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.util.SearchUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 /**
- * Kho dữ liệu trung tâm hỗ trợ đồng bộ Thời gian thực (Firebase Realtime DB cho phòng nhạc +
- * Reactive StateFlows cho UI mượt mà chuẩn 120Hz của Google).
+ * Kho dữ liệu trung tâm của Latte:
+ * - Chế độ Cloud (đăng nhập Google thật): đồng bộ 2 chiều thời gian thực qua Firebase Realtime Database
+ *   (users, usernames, posts, conversations, user_conversations, messages, listening_boxes,
+ *   sync_rooms, friendships, friend_requests, outgoing_friend_requests, blocks, notifications)
+ *   kết hợp Offline Disk Persistence (SQLite) & keepSynced(true) để KHÔNG BAO GIỜ mất bài viết,
+ *   lượt thích, bình luận, chia sẻ khi thoát app hoặc mất mạng tạm thời.
+ *   Email TUYỆT ĐỐI KHÔNG được ghi vào nhánh công khai /users/{uid}.
+ * - Chế độ Demo cục bộ (gmail_*): lưu và khôi phục toàn bộ trạng thái xuống bộ nhớ máy qua LocalStateStorage.
  */
 class LatteRepository(context: Context) {
 
-    private val hasFirebase = FirebaseApp.getApps(context).isNotEmpty()
+    private val appContext = context.applicationContext
+    private val hasFirebase = FirebaseApp.getApps(appContext).isNotEmpty()
+    private val databaseInstance: FirebaseDatabase? by lazy {
+        if (!hasFirebase) return@lazy null
+        try {
+            val appUrl = FirebaseApp.getInstance().options.databaseUrl
+                ?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_RTDB_URL
+            FirebaseDatabase.getInstance(appUrl)
+        } catch (_: Exception) {
+            try {
+                FirebaseDatabase.getInstance()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private val db: FirebaseDatabase?
+        get() = databaseInstance
+
+    @Volatile
+    var isCloudMode: Boolean = false
+        private set
+
+    @Volatile
+    private var cloudUid: String = ""
+
+    @Volatile
+    private var cloudSessionStartMs: Long = 0L
+
     private val _serverClockOffsetMs = MutableStateFlow(0L)
     val serverClockOffsetMs: StateFlow<Long> = _serverClockOffsetMs.asStateFlow()
 
     var onIncomingMessageListener: ((ChatConversation, ChatMessage) -> Unit)? = null
     var onIncomingActivityNotificationListener: ((AppNotification) -> Unit)? = null
+    var onSyncErrorListener: ((String) -> Unit)? = null
 
-    // Người dùng mẫu cho không gian mạng xã hội sống động
+    private var lastPermissionWarningMs: Long = 0L
+
+    // Người dùng mẫu CHỈ dùng ở chế độ Demo cục bộ
     private val userLanAnh = UserProfile(
         uid = "u_lananh",
         displayName = "Lan Anh",
-        email = "lananh.music@gmail.com",
+        username = "lananh_music",
+        email = "",
         avatarUrl = "https://i.pravatar.cc/250?img=47",
         coverUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1200",
         bio = "Nghiện Indie Việt & Lofi đêm mưa 🌧️",
@@ -56,7 +100,8 @@ class LatteRepository(context: Context) {
     private val userHoangNam = UserProfile(
         uid = "u_hoangnam",
         displayName = "Hoàng Nam",
-        email = "nam.dev@gmail.com",
+        username = "hoangnam_dev",
+        email = "",
         avatarUrl = "https://i.pravatar.cc/250?img=12",
         coverUrl = "https://images.unsplash.com/photo-1498050108023-c5249f4df085?w=1200",
         bio = "Code đêm cùng YouTube Music 🎧",
@@ -69,7 +114,8 @@ class LatteRepository(context: Context) {
     private val userThaoVy = UserProfile(
         uid = "u_thaovy",
         displayName = "Thảo Vy",
-        email = "thaovy.art@gmail.com",
+        username = "thaovy_art",
+        email = "",
         avatarUrl = "https://i.pravatar.cc/250?img=32",
         coverUrl = "https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=1200",
         bio = "Acoustic & Chill Vibes ☕",
@@ -81,7 +127,8 @@ class LatteRepository(context: Context) {
     private val userQuocanh = UserProfile(
         uid = "u_quocanh",
         displayName = "Quốc Anh",
-        email = "quocanh.hn@gmail.com",
+        username = "quocanh_hn",
+        email = "",
         avatarUrl = "https://i.pravatar.cc/250?img=59",
         coverUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200",
         bio = "Thích chia sẻ playlist hay mỗi tối",
@@ -101,7 +148,6 @@ class LatteRepository(context: Context) {
         addedByUid = userLanAnh.uid,
         addedByName = userLanAnh.displayName
     )
-
     private val sampleTrackIndie = MusicTrack(
         videoId = "F5tS5m86bOI",
         title = "Lạ Lùng",
@@ -112,7 +158,6 @@ class LatteRepository(context: Context) {
         addedByUid = userHoangNam.uid,
         addedByName = userHoangNam.displayName
     )
-
     private val sampleTrackSynth = MusicTrack(
         videoId = "4xDzrJKXOOY",
         title = "synthwave radio 🌌 beats to chill/game to",
@@ -123,7 +168,6 @@ class LatteRepository(context: Context) {
         addedByUid = userThaoVy.uid,
         addedByName = userThaoVy.displayName
     )
-
     private val sampleTrackJazz = MusicTrack(
         videoId = "Dx5qFachd3A",
         title = "Relaxing Jazz Piano Radio - Slow Jazz Music",
@@ -135,9 +179,147 @@ class LatteRepository(context: Context) {
         addedByName = userQuocanh.displayName
     )
 
-    // 1. BẢNG TIN (FEED)
-    private val _posts = MutableStateFlow(
-        listOf(
+    // StateFlows cho UI
+    private val _allUsers = MutableStateFlow<List<UserProfile>>(emptyList())
+    val allUsers: StateFlow<List<UserProfile>> = _allUsers.asStateFlow()
+
+    private val _posts = MutableStateFlow<List<FeedPost>>(emptyList())
+    val posts: StateFlow<List<FeedPost>> = _posts.asStateFlow()
+
+    private val _conversations = MutableStateFlow<List<ChatConversation>>(emptyList())
+    val conversations: StateFlow<List<ChatConversation>> = _conversations.asStateFlow()
+
+    private val _messagesByConv = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+    val messagesByConv: StateFlow<Map<String, List<ChatMessage>>> = _messagesByConv.asStateFlow()
+
+    private val _listeningBoxes = MutableStateFlow<List<ListeningBox>>(emptyList())
+    val listeningBoxes: StateFlow<List<ListeningBox>> = _listeningBoxes.asStateFlow()
+
+    private val _syncRooms = MutableStateFlow<Map<String, SyncPlaybackState>>(emptyMap())
+    val syncRooms: StateFlow<Map<String, SyncPlaybackState>> = _syncRooms.asStateFlow()
+
+    private val _activeSyncRoomId = MutableStateFlow<String?>(null)
+    val activeSyncRoomId: StateFlow<String?> = _activeSyncRoomId.asStateFlow()
+
+    private val _friendshipsByUser = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val friendshipsByUser: StateFlow<Map<String, Set<String>>> = _friendshipsByUser.asStateFlow()
+
+    private val _blockedByUser = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val blockedByUser: StateFlow<Map<String, Set<String>>> = _blockedByUser.asStateFlow()
+
+    private val _outgoingFriendRequests = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val outgoingFriendRequests: StateFlow<Map<String, Set<String>>> = _outgoingFriendRequests.asStateFlow()
+
+    private val _incomingFriendRequests = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val incomingFriendRequests: StateFlow<Map<String, Set<String>>> = _incomingFriendRequests.asStateFlow()
+
+    private val _notifications = MutableStateFlow<List<AppNotification>>(emptyList())
+    val notifications: StateFlow<List<AppNotification>> = _notifications.asStateFlow()
+
+    // Bộ nhớ cache nội bộ
+    private val knownUsersByUid = mutableMapOf<String, UserProfile>()
+    private val seededFriendUsers = mutableSetOf<String>()
+    private val syncRoomToBoxId = mutableMapOf<String, String>()
+
+    // Listener quản lý vòng đời Firebase
+    private val attachedListeners = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
+    private val keptSyncedRefs = mutableListOf<DatabaseReference>()
+    private val messageListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+    private val syncRoomListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+    private val confirmedConversations = mutableSetOf<String>()
+    private val seededMessageConvs = mutableSetOf<String>()
+    private val seenMessageIds = mutableSetOf<String>()
+    private var seededNotificationsLoaded = false
+    private val seenNotificationIds = mutableSetOf<String>()
+
+    // Raw snapshots để rehydrate khi /users cập nhật tên/avatar mới
+    private var lastPostsSnapshot: DataSnapshot? = null
+    private var lastUserConvsSnapshot: DataSnapshot? = null
+    private val lastMessageSnapshots = mutableMapOf<String, DataSnapshot>()
+    private var lastBoxesSnapshot: DataSnapshot? = null
+    private var lastNotifsSnapshot: DataSnapshot? = null
+
+    init {
+        if (hasFirebase) {
+            observeFirebaseClockOffset()
+        }
+        seedDemoData()
+    }
+
+    private fun reportSyncError(actionLabel: String, error: Throwable?) {
+        val raw = error?.message.orEmpty()
+        val isPermission = raw.contains("Permission denied", ignoreCase = true)
+        val now = System.currentTimeMillis()
+        if (isPermission && now - lastPermissionWarningMs < 4000L) return
+        if (isPermission) lastPermissionWarningMs = now
+        val userMsg = if (isPermission) {
+            "Firebase chặn quyền $actionLabel — hãy vào Realtime Database → Rules và bấm Publish bộ rule mới!"
+        } else {
+            "Lỗi đồng bộ $actionLabel: ${raw.ifBlank { "Không thể kết nối Firebase" }}"
+        }
+        onSyncErrorListener?.invoke(userMsg)
+    }
+
+    private fun reportDbError(actionLabel: String, error: DatabaseError) {
+        if (error.code == DatabaseError.PERMISSION_DENIED) {
+            val now = System.currentTimeMillis()
+            if (now - lastPermissionWarningMs < 4000L) return
+            lastPermissionWarningMs = now
+            onSyncErrorListener?.invoke(
+                "Firebase chặn quyền đọc $actionLabel — hãy kiểm tra & Publish lại Rules trên Firebase Console!"
+            )
+        }
+    }
+
+    private fun publicAvatarOrBlank(url: String): String =
+        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            url
+        } else {
+            ""
+        }
+
+    private fun observeFirebaseClockOffset() {
+        try {
+            val offsetRef = db?.getReference(".info/serverTimeOffset") ?: return
+            offsetRef.addValueEventListener(object : ValueEventListener {
+                override fun onDataChange(snapshot: DataSnapshot) {
+                    val offset = (snapshot.value as? Number)?.toLong() ?: 0L
+                    _serverClockOffsetMs.value = offset
+                }
+
+                override fun onCancelled(error: DatabaseError) = Unit
+            })
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistDemoIfNeeded() {
+        if (isCloudMode) return
+        val snapshot = LocalDemoSnapshot(
+            posts = _posts.value,
+            conversations = _conversations.value,
+            messagesByConv = _messagesByConv.value,
+            listeningBoxes = _listeningBoxes.value,
+            friendshipsByUser = _friendshipsByUser.value.mapValues { it.value.toList() },
+            blockedByUser = _blockedByUser.value.mapValues { it.value.toList() },
+            outgoingFriendRequests = _outgoingFriendRequests.value.mapValues { it.value.toList() },
+            incomingFriendRequests = _incomingFriendRequests.value.mapValues { it.value.toList() },
+            notifications = _notifications.value,
+            usersByUid = knownUsersByUid.toMap()
+        )
+        LocalStateStorage.saveDemoSnapshotAsync(appContext, snapshot)
+    }
+
+    private fun seedDemoData() {
+        knownUsersByUid.clear()
+        listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh).forEach {
+            knownUsersByUid[it.uid] = it
+        }
+        seededFriendUsers.clear()
+        seededFriendUsers.addAll(knownUsersByUid.keys)
+        _allUsers.value = listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)
+
+        _posts.value = listOf(
             FeedPost(
                 id = "post_1",
                 author = userLanAnh,
@@ -194,12 +376,8 @@ class LatteRepository(context: Context) {
                 createdAtEpochMs = System.currentTimeMillis() - 14_400_000L
             )
         )
-    )
-    val posts: StateFlow<List<FeedPost>> = _posts.asStateFlow()
 
-    // 2. TRÒ CHUYỆN (CONVERSATIONS & MESSAGES)
-    private val _conversations = MutableStateFlow(
-        listOf(
+        _conversations.value = listOf(
             ChatConversation(
                 id = "conv_lananh",
                 partner = userLanAnh,
@@ -225,11 +403,8 @@ class LatteRepository(context: Context) {
                 syncRoomId = "sync_conv_thaovy"
             )
         )
-    )
-    val conversations: StateFlow<List<ChatConversation>> = _conversations.asStateFlow()
 
-    private val _messagesByConv = MutableStateFlow<Map<String, List<ChatMessage>>>(
-        mapOf(
+        _messagesByConv.value = mapOf(
             "conv_lananh" to listOf(
                 ChatMessage(
                     id = "m_1",
@@ -280,16 +455,12 @@ class LatteRepository(context: Context) {
                 )
             )
         )
-    )
-    val messagesByConv: StateFlow<Map<String, List<ChatMessage>>> = _messagesByConv.asStateFlow()
 
-    // 3. KẾT NỐI - Ô NGHE NHẠC (2-COLUMN GRID WITH MYSTERY / GUEST AVATAR)
-    private val _listeningBoxes = MutableStateFlow(
-        listOf(
+        _listeningBoxes.value = listOf(
             ListeningBox(
                 id = "box_1",
                 host = userLanAnh,
-                guest = null, // Chưa có ai bấm vào -> Hiển thị Avatar Bí Ẩn (?)
+                guest = null,
                 track = sampleTrackLofi,
                 vibeTag = "Lofi học bài",
                 inviteNote = "Tìm một bạn lạ cùng học bài & chạy deadline tối nay 📚",
@@ -299,7 +470,7 @@ class LatteRepository(context: Context) {
             ListeningBox(
                 id = "box_2",
                 host = userHoangNam,
-                guest = null, // Chưa có ai bấm vào -> Hiển thị Avatar Bí Ẩn (?)
+                guest = null,
                 track = sampleTrackIndie,
                 vibeTag = "Indie Việt",
                 inviteNote = "Fan của Vũ. vào nghe cùng mình nhé!",
@@ -309,7 +480,7 @@ class LatteRepository(context: Context) {
             ListeningBox(
                 id = "box_3",
                 host = userThaoVy,
-                guest = userQuocanh, // Đã có người bấm vào -> Hiển thị Avatar của người nghe cùng!
+                guest = userQuocanh,
                 track = sampleTrackJazz,
                 vibeTag = "Chill đêm khuya",
                 inviteNote = "Jazz piano nhẹ nhàng thư giãn đầu óc ☕",
@@ -319,7 +490,7 @@ class LatteRepository(context: Context) {
             ListeningBox(
                 id = "box_4",
                 host = userQuocanh,
-                guest = null, // Chưa có ai bấm vào -> Hiển thị Avatar Bí Ẩn (?)
+                guest = null,
                 track = sampleTrackSynth,
                 vibeTag = "US-UK",
                 inviteNote = "Synthwave xuyên màn đêm 🌌 Bấm vào nghe cùng!",
@@ -327,12 +498,8 @@ class LatteRepository(context: Context) {
                 createdAtEpochMs = System.currentTimeMillis() - 2_400_000L
             )
         )
-    )
-    val listeningBoxes: StateFlow<List<ListeningBox>> = _listeningBoxes.asStateFlow()
 
-    // 4. TRẠNG THÁI ĐỒNG BỘ NHẠC THỜI GIAN THỰC (SYNC ROOMS)
-    private val _syncRooms = MutableStateFlow<Map<String, SyncPlaybackState>>(
-        mapOf(
+        _syncRooms.value = mapOf(
             "sync_conv_lananh" to SyncPlaybackState(
                 roomId = "sync_conv_lananh",
                 roomLabel = "Trò chuyện cùng Lan Anh",
@@ -389,51 +556,17 @@ class LatteRepository(context: Context) {
                 listenerProfiles = listOf(userQuocanh)
             )
         )
-    )
-    val syncRooms: StateFlow<Map<String, SyncPlaybackState>> = _syncRooms.asStateFlow()
 
-    private val _activeSyncRoomId = MutableStateFlow<String?>(null)
-    val activeSyncRoomId: StateFlow<String?> = _activeSyncRoomId.asStateFlow()
-
-    // Ánh xạ phòng đồng bộ đang phát <-> ID lời mời Ô nghe nhạc để tự động xoá lời mời khi thoát nghe nhạc
-    private val syncRoomToBoxId = mutableMapOf<String, String>()
-
-    // 5. HỆ THỐNG BẠN BÈ & CHẶN (Reciprocal Friendships + Block list)
-    private val knownUsersByUid = mutableMapOf<String, UserProfile>(
-        userLanAnh.uid to userLanAnh,
-        userHoangNam.uid to userHoangNam,
-        userThaoVy.uid to userThaoVy,
-        userQuocanh.uid to userQuocanh
-    )
-    private val seededFriendUsers = mutableSetOf<String>(
-        userLanAnh.uid,
-        userHoangNam.uid,
-        userThaoVy.uid,
-        userQuocanh.uid
-    )
-    private val _friendshipsByUser = MutableStateFlow<Map<String, Set<String>>>(
-        mapOf(
+        _friendshipsByUser.value = mapOf(
             userLanAnh.uid to setOf(userHoangNam.uid, userThaoVy.uid, userQuocanh.uid),
             userHoangNam.uid to setOf(userLanAnh.uid, userThaoVy.uid, userQuocanh.uid),
             userThaoVy.uid to setOf(userLanAnh.uid, userHoangNam.uid, userQuocanh.uid),
             userQuocanh.uid to setOf(userLanAnh.uid, userHoangNam.uid, userThaoVy.uid)
         )
-    )
-    val friendshipsByUser: StateFlow<Map<String, Set<String>>> = _friendshipsByUser.asStateFlow()
-
-    private val _blockedByUser = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
-    val blockedByUser: StateFlow<Map<String, Set<String>>> = _blockedByUser.asStateFlow()
-
-    // Hàng chờ lời mời kết bạn 2 chiều (cần người nhận bấm Xác nhận mới trở thành bạn bè)
-    private val _outgoingFriendRequests = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
-    val outgoingFriendRequests: StateFlow<Map<String, Set<String>>> = _outgoingFriendRequests.asStateFlow()
-
-    private val _incomingFriendRequests = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
-    val incomingFriendRequests: StateFlow<Map<String, Set<String>>> = _incomingFriendRequests.asStateFlow()
-
-    // 6. THÔNG BÁO HOẠT ĐỘNG (thích bài viết, thích ảnh, bình luận, chia sẻ, lời mời kết bạn)
-    private val _notifications = MutableStateFlow(
-        listOf(
+        _blockedByUser.value = emptyMap()
+        _outgoingFriendRequests.value = emptyMap()
+        _incomingFriendRequests.value = emptyMap()
+        _notifications.value = listOf(
             AppNotification(
                 id = "notif_seed_1",
                 type = NotificationType.POST_LIKE,
@@ -475,28 +608,844 @@ class LatteRepository(context: Context) {
                 createdAtEpochMs = System.currentTimeMillis() - 5_400_000L
             )
         )
-    )
-    val notifications: StateFlow<List<AppNotification>> = _notifications.asStateFlow()
+    }
 
-    init {
-        if (hasFirebase) {
-            observeFirebaseClockOffset()
+    private fun clearAllDataForCloud() {
+        knownUsersByUid.clear()
+        seededFriendUsers.clear()
+        syncRoomToBoxId.clear()
+        confirmedConversations.clear()
+        seededMessageConvs.clear()
+        seenMessageIds.clear()
+        seededNotificationsLoaded = false
+        seenNotificationIds.clear()
+        lastPostsSnapshot = null
+        lastUserConvsSnapshot = null
+        lastMessageSnapshots.clear()
+        lastBoxesSnapshot = null
+        lastNotifsSnapshot = null
+
+        _allUsers.value = emptyList()
+        _posts.value = emptyList()
+        _conversations.value = emptyList()
+        _messagesByConv.value = emptyMap()
+        _listeningBoxes.value = emptyList()
+        _syncRooms.value = emptyMap()
+        _activeSyncRoomId.value = null
+        _friendshipsByUser.value = emptyMap()
+        _blockedByUser.value = emptyMap()
+        _outgoingFriendRequests.value = emptyMap()
+        _incomingFriendRequests.value = emptyMap()
+        _notifications.value = emptyList()
+    }
+
+    fun attachDemoSession(user: UserProfile): UserProfile {
+        detachCloudSession(null)
+        isCloudMode = false
+        cloudUid = user.uid
+        val saved = LocalStateStorage.loadDemoSnapshot(appContext)
+        if (saved != null && saved.posts.isNotEmpty()) {
+            knownUsersByUid.clear()
+            knownUsersByUid.putAll(saved.usersByUid)
+            _allUsers.value = knownUsersByUid.values.sortedBy { SearchUtils.normalizeForSearch(it.displayName) }
+            _posts.value = saved.posts.sortedByDescending { it.sharedAtEpochMs ?: it.createdAtEpochMs }
+            _conversations.value = saved.conversations.sortedByDescending { it.lastUpdatedEpochMs }
+            _messagesByConv.value = saved.messagesByConv
+            _listeningBoxes.value = saved.listeningBoxes
+            _friendshipsByUser.value = saved.friendshipsByUser.mapValues { it.value.toSet() }
+            _blockedByUser.value = saved.blockedByUser.mapValues { it.value.toSet() }
+            _outgoingFriendRequests.value = saved.outgoingFriendRequests.mapValues { it.value.toSet() }
+            _incomingFriendRequests.value = saved.incomingFriendRequests.mapValues { it.value.toSet() }
+            _notifications.value = saved.notifications
+            seededFriendUsers.clear()
+            seededFriendUsers.addAll(knownUsersByUid.keys)
+            val savedMe = knownUsersByUid[user.uid]?.copy(email = user.email, isOnline = true) ?: user
+            knownUsersByUid[savedMe.uid] = savedMe.copy(email = "")
+            ensureInitialFriendsFor(savedMe)
+            return savedMe
+        } else {
+            seedDemoData()
+            ensureInitialFriendsFor(user)
+            persistDemoIfNeeded()
+            return user
         }
     }
 
-    private fun observeFirebaseClockOffset() {
-        try {
-            val offsetRef = FirebaseDatabase.getInstance().getReference(".info/serverTimeOffset")
-            offsetRef.addValueEventListener(object : ValueEventListener {
-                override fun onDataChange(snapshot: DataSnapshot) {
-                    val offset = snapshot.getValue(Long::class.java) ?: 0L
-                    _serverClockOffsetMs.value = offset
-                }
+    /**
+     * Bật đồng bộ Firebase Realtime Database 2 chiều cho tài khoản Google thật.
+     * Toàn bộ dữ liệu mẫu sẽ được xoá sạch để chỉ hiển thị người dùng & bài viết thật.
+     */
+    fun attachCloudSession(user: UserProfile) {
+        val database = db ?: return
+        detachCloudSession(null)
+        isCloudMode = true
+        cloudUid = user.uid
+        cloudSessionStartMs = System.currentTimeMillis() + _serverClockOffsetMs.value
+        clearAllDataForCloud()
 
-                override fun onCancelled(error: DatabaseError) = Unit
-            })
+        val safeMe = user.copy(email = "")
+        knownUsersByUid[safeMe.uid] = safeMe
+        _allUsers.value = listOf(safeMe)
+        LocalStateStorage.saveCachedCloudProfile(appContext, safeMe)
+
+        // Cập nhật trạng thái Online & tự chuyển Offline khi mất kết nối
+        val connectedRef = database.getReference(".info/connected")
+        val onlineRef = database.getReference("users/${user.uid}/isOnline")
+        addTrackedListener(connectedRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val connected = snapshot.getValue(Boolean::class.java) ?: false
+                if (connected) {
+                    try {
+                        onlineRef.onDisconnect().setValue(false)
+                        onlineRef.setValue(true)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        })
+
+        // 1. Users
+        val usersRef = database.getReference("users")
+        keepSynced(usersRef)
+        addTrackedListener(usersRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val parsed = mutableListOf<UserProfile>()
+                knownUsersByUid.clear()
+                for (child in snapshot.children) {
+                    val u = parseUserSnapshot(child) ?: continue
+                    knownUsersByUid[u.uid] = u
+                    parsed.add(u)
+                }
+                if (safeMe.uid !in knownUsersByUid) {
+                    knownUsersByUid[safeMe.uid] = safeMe
+                    parsed.add(safeMe)
+                }
+                _allUsers.value = parsed.sortedBy { SearchUtils.normalizeForSearch(it.displayName) }
+                rehydrateAllFromUsers()
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                reportDbError("danh sách người dùng", error)
+            }
+        })
+
+        // 2. Posts (bài đăng, lượt thích, bình luận, chia sẻ)
+        val postsRef = database.getReference("posts")
+        keepSynced(postsRef)
+        addTrackedListener(postsRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                lastPostsSnapshot = snapshot
+                applyPostsSnapshot(snapshot)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                reportDbError("bảng tin", error)
+            }
+        })
+
+        // 3. Conversations list của riêng tài khoản hiện tại
+        val userConvsRef = database.getReference("user_conversations/${user.uid}")
+        keepSynced(userConvsRef)
+        addTrackedListener(userConvsRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                lastUserConvsSnapshot = snapshot
+                applyUserConversationsSnapshot(snapshot)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                reportDbError("cuộc trò chuyện", error)
+            }
+        })
+
+        // 4. Listening Boxes
+        val boxesRef = database.getReference("listening_boxes")
+        keepSynced(boxesRef)
+        addTrackedListener(boxesRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                lastBoxesSnapshot = snapshot
+                applyListeningBoxesSnapshot(snapshot)
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                reportDbError("ô nghe nhạc", error)
+            }
+        })
+
+        // 5. Friendships
+        val friendshipsRef = database.getReference("friendships")
+        keepSynced(friendshipsRef)
+        addTrackedListener(friendshipsRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val map = mutableMapOf<String, Set<String>>()
+                for (userSnap in snapshot.children) {
+                    val uid = userSnap.key ?: continue
+                    val friends = userSnap.children.mapNotNull { c ->
+                        if (c.getValue(Boolean::class.java) == true) c.key else null
+                    }.toSet()
+                    if (friends.isNotEmpty()) map[uid] = friends
+                }
+                _friendshipsByUser.value = map
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        })
+
+        // 6. Incoming friend requests
+        val incomingReqRef = database.getReference("friend_requests/${user.uid}")
+        keepSynced(incomingReqRef)
+        addTrackedListener(incomingReqRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val incoming = snapshot.children.mapNotNull { c ->
+                    if (c.getValue(Boolean::class.java) == true) c.key else null
+                }.toSet()
+                _incomingFriendRequests.update { it + (user.uid to incoming) }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        })
+
+        // 7. Outgoing friend requests
+        val outgoingReqRef = database.getReference("outgoing_friend_requests/${user.uid}")
+        keepSynced(outgoingReqRef)
+        addTrackedListener(outgoingReqRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val outgoing = snapshot.children.mapNotNull { c ->
+                    if (c.getValue(Boolean::class.java) == true) c.key else null
+                }.toSet()
+                _outgoingFriendRequests.update { it + (user.uid to outgoing) }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        })
+
+        // 8. Blocks
+        val blocksRef = database.getReference("blocks/${user.uid}")
+        keepSynced(blocksRef)
+        addTrackedListener(blocksRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val blocked = snapshot.children.mapNotNull { c ->
+                    if (c.getValue(Boolean::class.java) == true) c.key else null
+                }.toSet()
+                _blockedByUser.update { it + (user.uid to blocked) }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        })
+
+        // 9. Notifications
+        val notifsRef = database.getReference("notifications/${user.uid}")
+        keepSynced(notifsRef)
+        addTrackedListener(notifsRef, object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                lastNotifsSnapshot = snapshot
+                applyNotificationsSnapshot(snapshot, isInitialBatch = !seededNotificationsLoaded)
+                seededNotificationsLoaded = true
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        })
+    }
+
+    private fun keepSynced(ref: DatabaseReference) {
+        try {
+            ref.keepSynced(true)
+            keptSyncedRefs.add(ref)
         } catch (_: Exception) {
         }
+    }
+
+    fun detachCloudSession(signingOutUid: String?) {
+        val database = db
+        if (!signingOutUid.isNullOrBlank() && isCloudMode && database != null) {
+            try {
+                database.getReference("users/$signingOutUid/isOnline").setValue(false)
+            } catch (_: Exception) {
+            }
+        }
+        attachedListeners.forEach { (ref, listener) ->
+            try {
+                ref.removeEventListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+        attachedListeners.clear()
+
+        keptSyncedRefs.forEach { ref ->
+            try {
+                ref.keepSynced(false)
+            } catch (_: Exception) {
+            }
+        }
+        keptSyncedRefs.clear()
+
+        messageListeners.values.forEach { (ref, listener) ->
+            try {
+                ref.removeEventListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+        messageListeners.clear()
+
+        syncRoomListeners.values.forEach { (ref, listener) ->
+            try {
+                ref.removeEventListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+        syncRoomListeners.clear()
+
+        isCloudMode = false
+        cloudUid = ""
+        confirmedConversations.clear()
+        seededMessageConvs.clear()
+        seenMessageIds.clear()
+        seededNotificationsLoaded = false
+        seenNotificationIds.clear()
+    }
+
+    private fun addTrackedListener(ref: DatabaseReference, listener: ValueEventListener) {
+        ref.addValueEventListener(listener)
+        attachedListeners.add(ref to listener)
+    }
+
+    private fun ensureMessageListener(convId: String) {
+        val database = db ?: return
+        if (!isCloudMode || convId in messageListeners) return
+        val ref = database.getReference("messages/$convId")
+        keepSynced(ref)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                lastMessageSnapshots[convId] = snapshot
+                val isInitial = convId !in seededMessageConvs
+                applyMessagesSnapshot(convId, snapshot, isInitialBatch = isInitial)
+                seededMessageConvs.add(convId)
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        }
+        ref.addValueEventListener(listener)
+        messageListeners[convId] = ref to listener
+    }
+
+    private fun ensureSyncRoomListener(roomId: String) {
+        val database = db ?: return
+        if (!isCloudMode || roomId.isBlank() || roomId in syncRoomListeners) return
+        val ref = database.getReference("sync_rooms/$roomId")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!snapshot.exists()) {
+                    _syncRooms.update { rooms -> rooms - roomId }
+                    return
+                }
+                val parsed = parseSyncRoomSnapshot(roomId, snapshot) ?: return
+                _syncRooms.update { rooms ->
+                    val cur = rooms[roomId]
+                    if (cur != null &&
+                        cur.lastUpdatedEpochMs == parsed.lastUpdatedEpochMs &&
+                        cur.isPlaying == parsed.isPlaying &&
+                        cur.currentTrack?.videoId == parsed.currentTrack?.videoId &&
+                        cur.currentTrack?.originalUrl == parsed.currentTrack?.originalUrl &&
+                        cur.updatedByUid == parsed.updatedByUid
+                    ) {
+                        rooms
+                    } else {
+                        rooms + (roomId to parsed)
+                    }
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        }
+        ref.addValueEventListener(listener)
+        syncRoomListeners[roomId] = ref to listener
+    }
+
+    // ================= CLOUD PROFILE & UNIQUE USERNAME =================
+
+    suspend fun fetchCloudUserProfile(uid: String): Result<UserProfile?> {
+        val database = db ?: return Result.failure(IllegalStateException("Chưa khởi tạo Firebase"))
+        return try {
+            val snap = database.getReference("users/$uid").get().await()
+            if (!snap.exists()) {
+                Result.success(null)
+            } else {
+                Result.success(parseUserSnapshot(snap))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun isUsernameAvailable(rawUsername: String, currentUid: String): Result<Boolean> {
+        val normalized = SearchUtils.normalizeUsername(rawUsername)
+        val validationError = SearchUtils.validateUsername(normalized)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val database = db ?: return Result.failure(IllegalStateException("Chưa khởi tạo Firebase"))
+        return try {
+            val snap = database.getReference("usernames/$normalized").get().await()
+            val ownerUid = snap.getValue(String::class.java)
+            Result.success(ownerUid.isNullOrBlank() || ownerUid == currentUid)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Lưu hồ sơ công khai lên Firebase RTDB (KHÔNG ghi email) và khoá username duy nhất tại /usernames/{username}.
+     */
+    suspend fun saveCloudUserProfile(
+        profile: UserProfile,
+        previousUsername: String = ""
+    ): Result<UserProfile> {
+        val database = db ?: return Result.failure(IllegalStateException("Chưa khởi tạo Firebase"))
+        val cleanName = profile.displayName.trim()
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Vui lòng nhập tên hiển thị"))
+        }
+        val cleanUsername = SearchUtils.normalizeUsername(profile.username)
+        val validationError = SearchUtils.validateUsername(cleanUsername)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val prevClean = SearchUtils.normalizeUsername(previousUsername)
+
+        // 1. Giữ chỗ username tại /usernames/{cleanUsername} (Firebase Rule chặn trùng lặp ở server!)
+        try {
+            val unameRef = database.getReference("usernames/$cleanUsername")
+            val existing = unameRef.get().await().getValue(String::class.java)
+            if (!existing.isNullOrBlank() && existing != profile.uid) {
+                return Result.failure(IllegalStateException("Username @$cleanUsername đã có người sử dụng!"))
+            }
+            unameRef.setValue(profile.uid).await()
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            return if (msg.contains("Permission denied", ignoreCase = true)) {
+                Result.failure(
+                    IllegalStateException("Không thể giữ username (có thể đã bị trùng hoặc chưa Publish bộ Firebase Rules mới).")
+                )
+            } else {
+                Result.failure(e)
+            }
+        }
+
+        // 2. Ghi hồ sơ công khai (TUYỆT ĐỐI KHÔNG đưa email vào /users/{uid})
+        val publicProfile = profile.copy(
+            displayName = cleanName,
+            username = cleanUsername,
+            email = "",
+            bio = profile.bio.trim(),
+            hometown = profile.hometown.trim(),
+            birthDate = profile.birthDate.trim(),
+            hobbies = profile.hobbies.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            isOnline = true
+        )
+        return try {
+            val userMap = mapOf(
+                "uid" to publicProfile.uid,
+                "displayName" to publicProfile.displayName,
+                "username" to publicProfile.username,
+                "avatarUrl" to publicProfile.avatarUrl,
+                "coverUrl" to publicProfile.coverUrl,
+                "bio" to publicProfile.bio,
+                "hometown" to publicProfile.hometown,
+                "birthDate" to publicProfile.birthDate,
+                "hobbies" to publicProfile.hobbies,
+                "isOnline" to true,
+                "nowListeningTitle" to (publicProfile.nowListeningTitle ?: ""),
+                "updatedAtEpochMs" to System.currentTimeMillis()
+            )
+            database.getReference("users/${publicProfile.uid}").updateChildren(userMap).await()
+
+            // Giải phóng username cũ nếu người dùng vừa đổi username
+            if (prevClean.isNotBlank() && prevClean != cleanUsername) {
+                try {
+                    database.getReference("usernames/$prevClean").removeValue()
+                } catch (_: Exception) {
+                }
+            }
+
+            knownUsersByUid[publicProfile.uid] = publicProfile
+            _allUsers.update { list ->
+                (list.filterNot { it.uid == publicProfile.uid } + publicProfile)
+                    .sortedBy { SearchUtils.normalizeForSearch(it.displayName) }
+            }
+            LocalStateStorage.saveCachedCloudProfile(appContext, publicProfile)
+            Result.success(publicProfile.copy(email = profile.email))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // ================= SNAPSHOT PARSING & REHYDRATION =================
+
+    private fun rehydrateAllFromUsers() {
+        lastPostsSnapshot?.let { applyPostsSnapshot(it) }
+        lastUserConvsSnapshot?.let { applyUserConversationsSnapshot(it) }
+        lastMessageSnapshots.forEach { (convId, snap) ->
+            applyMessagesSnapshot(convId, snap, isInitialBatch = true)
+        }
+        lastBoxesSnapshot?.let { applyListeningBoxesSnapshot(it) }
+        lastNotifsSnapshot?.let { applyNotificationsSnapshot(it, isInitialBatch = true) }
+    }
+
+    private fun resolveUser(
+        uid: String,
+        fallbackName: String = "",
+        fallbackUsername: String = "",
+        fallbackAvatar: String = ""
+    ): UserProfile {
+        if (uid.isBlank()) {
+            return UserProfile(
+                uid = "",
+                displayName = fallbackName.ifBlank { "Người dùng Latte" },
+                username = fallbackUsername,
+                avatarUrl = fallbackAvatar
+            )
+        }
+        knownUsersByUid[uid]?.let { return it }
+        return UserProfile(
+            uid = uid,
+            displayName = fallbackName.ifBlank { "Người dùng Latte" },
+            username = fallbackUsername,
+            avatarUrl = fallbackAvatar.ifBlank { "https://i.pravatar.cc/200?u=$uid" },
+            isOnline = false
+        )
+    }
+
+    private fun parseUserSnapshot(snap: DataSnapshot): UserProfile? {
+        val uid = snap.child("uid").getValue(String::class.java) ?: snap.key ?: return null
+        val displayName = snap.child("displayName").getValue(String::class.java).orEmpty()
+        val username = snap.child("username").getValue(String::class.java).orEmpty()
+        val hobbies = snap.child("hobbies").children.mapNotNull { it.getValue(String::class.java) }
+        val nowListening = snap.child("nowListeningTitle").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+        return UserProfile(
+            uid = uid,
+            displayName = displayName.ifBlank { "Người dùng Latte" },
+            username = username,
+            email = "", // Luôn ẩn email trên dữ liệu công khai
+            avatarUrl = snap.child("avatarUrl").getValue(String::class.java)
+                .orEmpty()
+                .ifBlank { "https://i.pravatar.cc/200?u=$uid" },
+            coverUrl = snap.child("coverUrl").getValue(String::class.java).orEmpty(),
+            bio = snap.child("bio").getValue(String::class.java).orEmpty(),
+            hometown = snap.child("hometown").getValue(String::class.java).orEmpty(),
+            birthDate = snap.child("birthDate").getValue(String::class.java).orEmpty(),
+            hobbies = hobbies,
+            isOnline = snap.child("isOnline").getValue(Boolean::class.java) ?: false,
+            nowListeningTitle = nowListening
+        )
+    }
+
+    private fun parseTrackSnapshot(snap: DataSnapshot): MusicTrack? {
+        if (!snap.exists()) return null
+        val videoId = snap.child("videoId").getValue(String::class.java).orEmpty()
+        val originalUrl = snap.child("originalUrl").getValue(String::class.java).orEmpty()
+        if (videoId.isBlank() && originalUrl.isBlank()) return null
+        val sourceRaw = snap.child("sourceType").getValue(String::class.java).orEmpty()
+        val sourceType = runCatching { MusicSourceType.valueOf(sourceRaw) }
+            .getOrDefault(MusicSourceType.YOUTUBE_MUSIC)
+        return MusicTrack(
+            videoId = videoId,
+            title = snap.child("title").getValue(String::class.java).orEmpty(),
+            artist = snap.child("artist").getValue(String::class.java).orEmpty(),
+            thumbnailUrl = snap.child("thumbnailUrl").getValue(String::class.java).orEmpty(),
+            sourceType = sourceType,
+            originalUrl = originalUrl,
+            addedByUid = snap.child("addedByUid").getValue(String::class.java).orEmpty(),
+            addedByName = snap.child("addedByName").getValue(String::class.java).orEmpty(),
+            audioFormat = snap.child("audioFormat").getValue(String::class.java).orEmpty()
+        )
+    }
+
+    private fun trackToMap(track: MusicTrack): Map<String, Any> = mapOf(
+        "videoId" to track.videoId,
+        "title" to track.title,
+        "artist" to track.artist,
+        "thumbnailUrl" to track.thumbnailUrl,
+        "sourceType" to track.sourceType.name,
+        "originalUrl" to track.originalUrl,
+        "addedByUid" to track.addedByUid,
+        "addedByName" to track.addedByName,
+        "audioFormat" to track.audioFormat
+    )
+
+    private fun applyPostsSnapshot(snapshot: DataSnapshot) {
+        val list = mutableListOf<FeedPost>()
+        for (child in snapshot.children) {
+            val id = child.child("id").getValue(String::class.java) ?: child.key ?: continue
+            val authorUid = child.child("authorUid").getValue(String::class.java).orEmpty()
+            val author = resolveUser(
+                uid = authorUid,
+                fallbackName = child.child("authorName").getValue(String::class.java).orEmpty(),
+                fallbackUsername = child.child("authorUsername").getValue(String::class.java).orEmpty(),
+                fallbackAvatar = child.child("authorAvatarUrl").getValue(String::class.java).orEmpty()
+            )
+            val imageUrls = child.child("imageUrls").children.mapNotNull { it.getValue(String::class.java) }
+            val attachedTrack = parseTrackSnapshot(child.child("attachedTrack"))
+            val likedBy = child.child("likedBy").children.mapNotNull { c ->
+                if (c.getValue(Boolean::class.java) == true) c.key else null
+            }
+            val comments = child.child("comments").children.mapNotNull { c ->
+                val cid = c.child("id").getValue(String::class.java) ?: c.key ?: return@mapNotNull null
+                val cAuthorUid = c.child("authorUid").getValue(String::class.java).orEmpty()
+                val cAuthor = resolveUser(
+                    uid = cAuthorUid,
+                    fallbackName = c.child("authorName").getValue(String::class.java).orEmpty(),
+                    fallbackUsername = c.child("authorUsername").getValue(String::class.java).orEmpty(),
+                    fallbackAvatar = c.child("authorAvatarUrl").getValue(String::class.java).orEmpty()
+                )
+                PostComment(
+                    id = cid,
+                    postId = id,
+                    author = cAuthor,
+                    text = c.child("text").getValue(String::class.java).orEmpty(),
+                    createdAtEpochMs = (c.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L,
+                    parentCommentId = c.child("parentCommentId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+                    replyToName = c.child("replyToName").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+                )
+            }.sortedBy { it.createdAtEpochMs }
+
+            val sharedByUid = child.child("sharedByUid").getValue(String::class.java).orEmpty()
+            val sharedBy = if (sharedByUid.isNotBlank()) {
+                resolveUser(
+                    uid = sharedByUid,
+                    fallbackName = child.child("sharedByName").getValue(String::class.java).orEmpty(),
+                    fallbackUsername = child.child("sharedByUsername").getValue(String::class.java).orEmpty(),
+                    fallbackAvatar = child.child("sharedByAvatarUrl").getValue(String::class.java).orEmpty()
+                )
+            } else null
+
+            list.add(
+                FeedPost(
+                    id = id,
+                    author = author,
+                    text = child.child("text").getValue(String::class.java).orEmpty(),
+                    imageUrls = imageUrls,
+                    attachedTrack = attachedTrack,
+                    likedByUids = likedBy,
+                    comments = comments,
+                    shareCount = (child.child("shareCount").value as? Number)?.toInt() ?: 0,
+                    createdAtEpochMs = (child.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L,
+                    sharedBy = sharedBy,
+                    shareCaption = child.child("shareCaption").getValue(String::class.java).orEmpty(),
+                    sharedAtEpochMs = (child.child("sharedAtEpochMs").value as? Number)?.toLong()
+                )
+            )
+        }
+        _posts.value = list.sortedByDescending { it.sharedAtEpochMs ?: it.createdAtEpochMs }
+    }
+
+    private fun applyUserConversationsSnapshot(snapshot: DataSnapshot) {
+        val convs = mutableListOf<ChatConversation>()
+        for (child in snapshot.children) {
+            val convId = child.child("convId").getValue(String::class.java) ?: child.key ?: continue
+            val partnerUid = child.child("partnerUid").getValue(String::class.java).orEmpty()
+            if (partnerUid.isBlank()) continue
+            val partner = resolveUser(uid = partnerUid)
+            val syncRoomId = child.child("syncRoomId").getValue(String::class.java)
+                .orEmpty()
+                .ifBlank { "sync_$convId" }
+            val conv = ChatConversation(
+                id = convId,
+                partner = partner,
+                lastMessagePreview = child.child("lastMessagePreview").getValue(String::class.java).orEmpty(),
+                lastUpdatedEpochMs = (child.child("lastUpdatedEpochMs").value as? Number)?.toLong() ?: 0L,
+                unreadCount = (child.child("unreadCount").value as? Number)?.toInt() ?: 0,
+                syncRoomId = syncRoomId
+            )
+            convs.add(conv)
+            confirmedConversations.add(convId)
+            ensureMessageListener(convId)
+            ensureSyncRoomListener(syncRoomId)
+        }
+        _conversations.value = convs.sortedByDescending { it.lastUpdatedEpochMs }
+    }
+
+    private fun applyMessagesSnapshot(convId: String, snapshot: DataSnapshot, isInitialBatch: Boolean) {
+        val msgs = mutableListOf<ChatMessage>()
+        val newlyArrived = mutableListOf<ChatMessage>()
+        for (child in snapshot.children) {
+            val msg = parseMessageSnapshot(convId, child) ?: continue
+            msgs.add(msg)
+            if (isInitialBatch) {
+                seenMessageIds.add(msg.id)
+            } else if (msg.id !in seenMessageIds) {
+                seenMessageIds.add(msg.id)
+                if (msg.sender.uid != cloudUid && msg.createdAtEpochMs >= cloudSessionStartMs - 5000L) {
+                    newlyArrived.add(msg)
+                }
+            }
+        }
+        val sorted = msgs.sortedBy { it.createdAtEpochMs }
+        _messagesByConv.update { it + (convId to sorted) }
+
+        if (newlyArrived.isNotEmpty()) {
+            val conv = _conversations.value.find { it.id == convId }
+            if (conv != null) {
+                newlyArrived.forEach { incoming ->
+                    onIncomingMessageListener?.invoke(conv, incoming)
+                }
+            }
+        }
+    }
+
+    private fun parseMessageSnapshot(convId: String, child: DataSnapshot): ChatMessage? {
+        val id = child.child("id").getValue(String::class.java) ?: child.key ?: return null
+        val senderUid = child.child("senderUid").getValue(String::class.java).orEmpty()
+        val sender = resolveUser(
+            uid = senderUid,
+            fallbackName = child.child("senderName").getValue(String::class.java).orEmpty(),
+            fallbackUsername = child.child("senderUsername").getValue(String::class.java).orEmpty(),
+            fallbackAvatar = child.child("senderAvatarUrl").getValue(String::class.java).orEmpty()
+        )
+        val typeRaw = child.child("type").getValue(String::class.java).orEmpty()
+        val type = runCatching { MessageType.valueOf(typeRaw) }.getOrDefault(MessageType.TEXT)
+        val reactions = mutableMapOf<String, String>()
+        for (r in child.child("reactions").children) {
+            val rKey = r.key ?: continue
+            val rVal = r.getValue(String::class.java) ?: continue
+            reactions[rKey] = rVal
+        }
+        return ChatMessage(
+            id = id,
+            conversationId = convId,
+            sender = sender,
+            type = type,
+            text = child.child("text").getValue(String::class.java).orEmpty(),
+            mediaUrl = child.child("mediaUrl").getValue(String::class.java).orEmpty(),
+            stickerEmoji = child.child("stickerEmoji").getValue(String::class.java).orEmpty(),
+            stickerLabel = child.child("stickerLabel").getValue(String::class.java).orEmpty(),
+            attachedTrack = parseTrackSnapshot(child.child("attachedTrack")),
+            reactions = reactions,
+            createdAtEpochMs = (child.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L
+        )
+    }
+
+    private fun applyListeningBoxesSnapshot(snapshot: DataSnapshot) {
+        val boxes = mutableListOf<ListeningBox>()
+        for (child in snapshot.children) {
+            val id = child.child("id").getValue(String::class.java) ?: child.key ?: continue
+            val hostUid = child.child("hostUid").getValue(String::class.java).orEmpty()
+            val guestUid = child.child("guestUid").getValue(String::class.java).orEmpty()
+            val host = resolveUser(
+                uid = hostUid,
+                fallbackName = child.child("hostName").getValue(String::class.java).orEmpty(),
+                fallbackUsername = child.child("hostUsername").getValue(String::class.java).orEmpty(),
+                fallbackAvatar = child.child("hostAvatarUrl").getValue(String::class.java).orEmpty()
+            )
+            val guest = if (guestUid.isNotBlank()) {
+                resolveUser(
+                    uid = guestUid,
+                    fallbackName = child.child("guestName").getValue(String::class.java).orEmpty(),
+                    fallbackUsername = child.child("guestUsername").getValue(String::class.java).orEmpty(),
+                    fallbackAvatar = child.child("guestAvatarUrl").getValue(String::class.java).orEmpty()
+                )
+            } else null
+            val track = parseTrackSnapshot(child.child("track")) ?: MusicTrack()
+            val syncRoomId = child.child("syncRoomId").getValue(String::class.java)
+                .orEmpty()
+                .ifBlank { "sync_$id" }
+            val emojis = child.child("floatingEmojis").children.mapNotNull { it.getValue(String::class.java) }.takeLast(12)
+            val roomMsgs = child.child("roomMessages").children.mapNotNull { parseMessageSnapshot(id, it) }
+                .sortedBy { it.createdAtEpochMs }
+
+            boxes.add(
+                ListeningBox(
+                    id = id,
+                    host = host,
+                    guest = guest,
+                    track = track,
+                    vibeTag = child.child("vibeTag").getValue(String::class.java).orEmpty(),
+                    inviteNote = child.child("inviteNote").getValue(String::class.java).orEmpty(),
+                    syncRoomId = syncRoomId,
+                    floatingEmojis = emojis,
+                    roomMessages = roomMsgs,
+                    createdAtEpochMs = (child.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L
+                )
+            )
+            ensureSyncRoomListener(syncRoomId)
+        }
+        _listeningBoxes.value = boxes.sortedWith(
+            compareBy<ListeningBox> { if (it.guest == null) 0 else 1 }
+                .thenByDescending { it.createdAtEpochMs }
+        )
+    }
+
+    private fun parseSyncRoomSnapshot(roomId: String, snap: DataSnapshot): SyncPlaybackState? {
+        val track = parseTrackSnapshot(snap.child("track")) ?: run {
+            val vid = snap.child("videoId").getValue(String::class.java).orEmpty()
+            if (vid.isBlank()) null else MusicTrack(
+                videoId = vid,
+                title = snap.child("title").getValue(String::class.java).orEmpty(),
+                artist = snap.child("artist").getValue(String::class.java).orEmpty(),
+                thumbnailUrl = "https://i.ytimg.com/vi/$vid/mqdefault.jpg",
+                sourceType = MusicSourceType.YOUTUBE_MUSIC,
+                originalUrl = "https://music.youtube.com/watch?v=$vid"
+            )
+        }
+        val listenerUids = snap.child("listeners").children.mapNotNull { c ->
+            if (c.getValue(Boolean::class.java) == true) c.key else null
+        }
+        val listeners = listenerUids.map { resolveUser(it) }
+        val posSec = (snap.child("positionSeconds").value as? Number)?.toFloat() ?: 0f
+        return SyncPlaybackState(
+            roomId = roomId,
+            roomLabel = snap.child("roomLabel").getValue(String::class.java).orEmpty(),
+            currentTrack = track,
+            queue = listOfNotNull(track),
+            isPlaying = snap.child("isPlaying").getValue(Boolean::class.java) ?: false,
+            positionSeconds = posSec,
+            lastUpdatedEpochMs = (snap.child("lastUpdatedEpochMs").value as? Number)?.toLong()
+                ?: System.currentTimeMillis(),
+            updatedByUid = snap.child("updatedByUid").getValue(String::class.java).orEmpty(),
+            roomType = snap.child("roomType").getValue(String::class.java).orEmpty().ifBlank { "CHAT_SHARED" },
+            listenerProfiles = listeners
+        )
+    }
+
+    private fun applyNotificationsSnapshot(snapshot: DataSnapshot, isInitialBatch: Boolean) {
+        val list = mutableListOf<AppNotification>()
+        val newlyArrived = mutableListOf<AppNotification>()
+        for (child in snapshot.children) {
+            val id = child.child("id").getValue(String::class.java) ?: child.key ?: continue
+            val actorUid = child.child("actorUid").getValue(String::class.java).orEmpty()
+            val actor = resolveUser(
+                uid = actorUid,
+                fallbackName = child.child("actorName").getValue(String::class.java).orEmpty(),
+                fallbackUsername = child.child("actorUsername").getValue(String::class.java).orEmpty(),
+                fallbackAvatar = child.child("actorAvatarUrl").getValue(String::class.java).orEmpty()
+            )
+            val typeRaw = child.child("type").getValue(String::class.java).orEmpty()
+            val type = runCatching { NotificationType.valueOf(typeRaw) }.getOrDefault(NotificationType.POST_LIKE)
+            val stateRaw = child.child("requestState").getValue(String::class.java).orEmpty()
+            val reqState = runCatching { FriendRequestState.valueOf(stateRaw) }.getOrDefault(FriendRequestState.PENDING)
+            val item = AppNotification(
+                id = id,
+                type = type,
+                actor = actor,
+                targetPostId = child.child("targetPostId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+                previewText = child.child("previewText").getValue(String::class.java).orEmpty(),
+                previewImageUrl = child.child("previewImageUrl").getValue(String::class.java).orEmpty(),
+                isRead = child.child("isRead").getValue(Boolean::class.java) ?: false,
+                requestState = reqState,
+                createdAtEpochMs = (child.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L
+            )
+            list.add(item)
+            if (isInitialBatch) {
+                seenNotificationIds.add(id)
+            } else if (id !in seenNotificationIds) {
+                seenNotificationIds.add(id)
+                if (!item.isRead && item.actor.uid != cloudUid && item.createdAtEpochMs >= cloudSessionStartMs - 5000L) {
+                    newlyArrived.add(item)
+                }
+            }
+        }
+        _notifications.value = list.sortedByDescending { it.createdAtEpochMs }
+        newlyArrived.forEach { onIncomingActivityNotificationListener?.invoke(it) }
     }
 
     // ================= FEED ACTIONS =================
@@ -507,23 +1456,59 @@ class LatteRepository(context: Context) {
         imageUrls: List<String>,
         attachedTrack: MusicTrack?
     ) {
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val postId = "post_${now}_${UUID.randomUUID().toString().take(6)}"
+        val safeAuthor = author.copy(email = "")
         val newPost = FeedPost(
-            id = "post_${UUID.randomUUID().toString().take(8)}",
-            author = author,
+            id = postId,
+            author = safeAuthor,
             text = text.trim(),
             imageUrls = imageUrls,
             attachedTrack = attachedTrack,
-            createdAtEpochMs = System.currentTimeMillis()
+            createdAtEpochMs = now
         )
-        _posts.update { listOf(newPost) + it }
+        _posts.update { listOf(newPost) + it.filterNot { p -> p.id == postId } }
+
+        if (isCloudMode) {
+            try {
+                val map = mutableMapOf<String, Any?>(
+                    "id" to postId,
+                    "authorUid" to safeAuthor.uid,
+                    "authorName" to safeAuthor.displayName,
+                    "authorUsername" to safeAuthor.username,
+                    "authorAvatarUrl" to publicAvatarOrBlank(safeAuthor.avatarUrl),
+                    "text" to newPost.text,
+                    "imageUrls" to imageUrls,
+                    "shareCount" to 0,
+                    "createdAtEpochMs" to now
+                )
+                if (attachedTrack != null) {
+                    map["attachedTrack"] = trackToMap(attachedTrack)
+                }
+                db?.getReference("posts/$postId")
+                    ?.setValue(map)
+                    ?.addOnFailureListener { err ->
+                        _posts.update { list -> list.filterNot { it.id == postId } }
+                        reportSyncError("đăng bài", err)
+                    }
+            } catch (e: Exception) {
+                _posts.update { list -> list.filterNot { it.id == postId } }
+                reportSyncError("đăng bài", e)
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
     }
 
     fun toggleLikePost(postId: String, userUid: String) {
+        val targetPost = _posts.value.find { it.id == postId } ?: return
+        val wasLiked = userUid in targetPost.likedByUids
+        val willLike = !wasLiked
         _posts.update { current ->
             current.map { post ->
                 if (post.id != postId) post
                 else {
-                    val updatedLikes = if (userUid in post.likedByUids) {
+                    val updatedLikes = if (wasLiked) {
                         post.likedByUids - userUid
                     } else {
                         post.likedByUids + userUid
@@ -531,6 +1516,49 @@ class LatteRepository(context: Context) {
                     post.copy(likedByUids = updatedLikes)
                 }
             }
+        }
+
+        if (isCloudMode) {
+            try {
+                val likeRef = db?.getReference("posts/$postId/likedBy/$userUid") ?: return
+                val task = if (willLike) likeRef.setValue(true) else likeRef.removeValue()
+                task.addOnFailureListener { err ->
+                    // Hoàn tác nếu server từ chối ghi
+                    _posts.update { current ->
+                        current.map { post ->
+                            if (post.id != postId) post
+                            else {
+                                val reverted = if (wasLiked) {
+                                    (post.likedByUids + userUid).distinct()
+                                } else {
+                                    post.likedByUids - userUid
+                                }
+                                post.copy(likedByUids = reverted)
+                            }
+                        }
+                    }
+                    reportSyncError("lượt thích", err)
+                }
+
+                if (willLike) {
+                    val ownerUid = targetPost.sharedBy?.uid ?: targetPost.author.uid
+                    if (ownerUid.isNotBlank() && ownerUid != userUid) {
+                        val actor = getUserProfile(userUid) ?: return
+                        pushCloudActivityNotification(
+                            targetUid = ownerUid,
+                            type = NotificationType.POST_LIKE,
+                            actor = actor,
+                            targetPostId = postId,
+                            previewText = targetPost.text.take(70),
+                            previewImageUrl = publicAvatarOrBlank(targetPost.imageUrls.firstOrNull().orEmpty())
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                reportSyncError("lượt thích", e)
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -542,19 +1570,70 @@ class LatteRepository(context: Context) {
         replyToName: String? = null
     ) {
         if (text.isBlank()) return
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val cmtId = "cmt_${now}_${UUID.randomUUID().toString().take(6)}"
+        val safeAuthor = author.copy(email = "")
         val comment = PostComment(
-            id = "cmt_${UUID.randomUUID().toString().take(8)}",
+            id = cmtId,
             postId = postId,
-            author = author,
+            author = safeAuthor,
             text = text.trim(),
-            createdAtEpochMs = System.currentTimeMillis(),
+            createdAtEpochMs = now,
             parentCommentId = parentCommentId,
             replyToName = replyToName
         )
+        val targetPost = _posts.value.find { it.id == postId }
         _posts.update { current ->
             current.map { post ->
                 if (post.id == postId) post.copy(comments = post.comments + comment) else post
             }
+        }
+
+        if (isCloudMode) {
+            try {
+                val map = mapOf(
+                    "id" to cmtId,
+                    "postId" to postId,
+                    "authorUid" to safeAuthor.uid,
+                    "authorName" to safeAuthor.displayName,
+                    "authorUsername" to safeAuthor.username,
+                    "authorAvatarUrl" to publicAvatarOrBlank(safeAuthor.avatarUrl),
+                    "text" to comment.text,
+                    "createdAtEpochMs" to now,
+                    "parentCommentId" to (parentCommentId ?: ""),
+                    "replyToName" to (replyToName ?: "")
+                )
+                db?.getReference("posts/$postId/comments/$cmtId")
+                    ?.setValue(map)
+                    ?.addOnFailureListener { err ->
+                        _posts.update { current ->
+                            current.map { post ->
+                                if (post.id == postId) {
+                                    post.copy(comments = post.comments.filterNot { it.id == cmtId })
+                                } else post
+                            }
+                        }
+                        reportSyncError("bình luận", err)
+                    }
+
+                if (targetPost != null) {
+                    val ownerUid = targetPost.sharedBy?.uid ?: targetPost.author.uid
+                    if (ownerUid.isNotBlank() && ownerUid != safeAuthor.uid) {
+                        pushCloudActivityNotification(
+                            targetUid = ownerUid,
+                            type = NotificationType.COMMENT,
+                            actor = safeAuthor,
+                            targetPostId = postId,
+                            previewText = comment.text.take(80),
+                            previewImageUrl = publicAvatarOrBlank(targetPost.imageUrls.firstOrNull().orEmpty())
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                reportSyncError("bình luận", e)
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -564,43 +1643,100 @@ class LatteRepository(context: Context) {
                 if (post.id == postId) post.copy(shareCount = post.shareCount + 1) else post
             }
         }
+        if (isCloudMode) {
+            try {
+                db?.getReference("posts/$postId/shareCount")
+                    ?.setValue(ServerValue.increment(1))
+                    ?.addOnFailureListener { err ->
+                        reportSyncError("lượt chia sẻ", err)
+                    }
+            } catch (e: Exception) {
+                reportSyncError("lượt chia sẻ", e)
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
     }
 
     fun refreshPosts() {
-        // Sắp xếp lại bài mới nhất lên đầu (khi gắn Firebase Firestore sẽ đồng bộ tải lại tại đây)
-        _posts.update { current ->
-            current.sortedByDescending { it.createdAtEpochMs }.toList()
+        if (isCloudMode) {
+            db?.getReference("posts")?.get()
+                ?.addOnSuccessListener { snap ->
+                    lastPostsSnapshot = snap
+                    applyPostsSnapshot(snap)
+                }
+                ?.addOnFailureListener { err -> reportSyncError("tải bảng tin", err) }
+        } else {
+            _posts.update { current ->
+                current.sortedByDescending { it.sharedAtEpochMs ?: it.createdAtEpochMs }.toList()
+            }
         }
     }
 
     fun refreshConversations() {
-        // Sắp xếp lại cuộc trò chuyện có tin mới nhất lên đầu (sẵn sàng đồng bộ Firestore)
-        _conversations.update { current ->
-            current.sortedByDescending { it.lastUpdatedEpochMs }.toList()
+        if (isCloudMode && cloudUid.isNotBlank()) {
+            db?.getReference("user_conversations/$cloudUid")?.get()
+                ?.addOnSuccessListener { snap ->
+                    lastUserConvsSnapshot = snap
+                    applyUserConversationsSnapshot(snap)
+                }
+                ?.addOnFailureListener { err -> reportSyncError("tải tin nhắn", err) }
+        } else {
+            _conversations.update { current ->
+                current.sortedByDescending { it.lastUpdatedEpochMs }.toList()
+            }
         }
     }
 
     fun refreshListeningBoxes() {
-        // Ưu tiên ô nghe nhạc còn trống ghế chờ và mới tạo nhất (sẵn sàng đồng bộ Firestore)
-        _listeningBoxes.update { current ->
-            current.sortedWith(
-                compareBy<ListeningBox> { if (it.guest == null) 0 else 1 }
-                    .thenByDescending { it.createdAtEpochMs }
-            )
+        if (isCloudMode) {
+            db?.getReference("users")?.get()?.addOnSuccessListener { snap ->
+                val parsed = mutableListOf<UserProfile>()
+                for (child in snap.children) {
+                    val u = parseUserSnapshot(child) ?: continue
+                    knownUsersByUid[u.uid] = u
+                    parsed.add(u)
+                }
+                if (parsed.isNotEmpty()) {
+                    _allUsers.value = parsed.sortedBy { SearchUtils.normalizeForSearch(it.displayName) }
+                }
+            }
+            db?.getReference("listening_boxes")?.get()
+                ?.addOnSuccessListener { snap ->
+                    lastBoxesSnapshot = snap
+                    applyListeningBoxesSnapshot(snap)
+                }
+                ?.addOnFailureListener { err -> reportSyncError("tải ô nghe nhạc", err) }
+        } else {
+            _listeningBoxes.update { current ->
+                current.sortedWith(
+                    compareBy<ListeningBox> { if (it.guest == null) 0 else 1 }
+                        .thenByDescending { it.createdAtEpochMs }
+                )
+            }
         }
     }
 
     fun refreshNotifications() {
-        // Sắp xếp lại thông báo mới nhất lên đầu (sẵn sàng đồng bộ Firestore)
-        _notifications.update { current ->
-            current.sortedByDescending { it.createdAtEpochMs }.toList()
+        if (isCloudMode && cloudUid.isNotBlank()) {
+            db?.getReference("notifications/$cloudUid")?.get()
+                ?.addOnSuccessListener { snap ->
+                    lastNotifsSnapshot = snap
+                    applyNotificationsSnapshot(snap, isInitialBatch = true)
+                }
+                ?.addOnFailureListener { err -> reportSyncError("tải thông báo", err) }
+        } else {
+            _notifications.update { current ->
+                current.sortedByDescending { it.createdAtEpochMs }.toList()
+            }
         }
     }
 
     fun getUserProfile(uid: String): UserProfile? {
         knownUsersByUid[uid]?.let { return it }
-        val sampleUsers = listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)
-        sampleUsers.find { it.uid == uid }?.let { return it }
+        if (!isCloudMode) {
+            listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh).find { it.uid == uid }?.let { return it }
+        }
         _posts.value.forEach { post ->
             if (post.author.uid == uid) return post.author
             if (post.sharedBy?.uid == uid) return post.sharedBy
@@ -615,13 +1751,18 @@ class LatteRepository(context: Context) {
     }
 
     fun syncAuthorProfile(updatedUser: UserProfile) {
-        knownUsersByUid[updatedUser.uid] = updatedUser
+        val safeUser = updatedUser.copy(email = "")
+        knownUsersByUid[safeUser.uid] = safeUser
+        _allUsers.update { list ->
+            (list.filterNot { it.uid == safeUser.uid } + safeUser)
+                .sortedBy { SearchUtils.normalizeForSearch(it.displayName) }
+        }
         _posts.update { list ->
             list.map { post ->
-                val newAuthor = if (post.author.uid == updatedUser.uid) updatedUser else post.author
-                val newSharedBy = if (post.sharedBy?.uid == updatedUser.uid) updatedUser else post.sharedBy
+                val newAuthor = if (post.author.uid == safeUser.uid) safeUser else post.author
+                val newSharedBy = if (post.sharedBy?.uid == safeUser.uid) safeUser else post.sharedBy
                 val newComments = post.comments.map { c ->
-                    if (c.author.uid == updatedUser.uid) c.copy(author = updatedUser) else c
+                    if (c.author.uid == safeUser.uid) c.copy(author = safeUser) else c
                 }
                 post.copy(author = newAuthor, sharedBy = newSharedBy, comments = newComments)
             }
@@ -629,19 +1770,25 @@ class LatteRepository(context: Context) {
         _listeningBoxes.update { list ->
             list.map { box ->
                 box.copy(
-                    host = if (box.host.uid == updatedUser.uid) updatedUser else box.host,
-                    guest = if (box.guest?.uid == updatedUser.uid) updatedUser else box.guest
+                    host = if (box.host.uid == safeUser.uid) safeUser else box.host,
+                    guest = if (box.guest?.uid == safeUser.uid) safeUser else box.guest
                 )
             }
+        }
+        if (isCloudMode && safeUser.uid == cloudUid) {
+            LocalStateStorage.saveCachedCloudProfile(appContext, safeUser)
+        } else if (!isCloudMode) {
+            persistDemoIfNeeded()
         }
     }
 
     fun sharePostToProfile(originalPost: FeedPost, sharer: UserProfile, caption: String): FeedPost {
-        val now = System.currentTimeMillis()
-        // Giữ thông tin bài gốc kể cả khi người dùng chia sẻ lại một bài đã được chia sẻ trước đó
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val shareId = "share_${now}_${UUID.randomUUID().toString().take(6)}"
+        val safeSharer = sharer.copy(email = "")
         val sharedEntry = FeedPost(
-            id = "share_${UUID.randomUUID().toString().take(8)}",
-            author = originalPost.author,
+            id = shareId,
+            author = originalPost.author.copy(email = ""),
             text = originalPost.text,
             imageUrls = originalPost.imageUrls,
             attachedTrack = originalPost.attachedTrack,
@@ -649,7 +1796,7 @@ class LatteRepository(context: Context) {
             comments = emptyList(),
             shareCount = 0,
             createdAtEpochMs = now,
-            sharedBy = sharer,
+            sharedBy = safeSharer,
             shareCaption = caption.trim(),
             sharedAtEpochMs = now
         )
@@ -659,24 +1806,73 @@ class LatteRepository(context: Context) {
             }
             listOf(sharedEntry) + bumped
         }
+
+        if (isCloudMode) {
+            try {
+                val map = mutableMapOf<String, Any?>(
+                    "id" to shareId,
+                    "authorUid" to originalPost.author.uid,
+                    "authorName" to originalPost.author.displayName,
+                    "authorUsername" to originalPost.author.username,
+                    "authorAvatarUrl" to publicAvatarOrBlank(originalPost.author.avatarUrl),
+                    "text" to originalPost.text,
+                    "imageUrls" to originalPost.imageUrls,
+                    "shareCount" to 0,
+                    "createdAtEpochMs" to now,
+                    "sharedByUid" to safeSharer.uid,
+                    "sharedByName" to safeSharer.displayName,
+                    "sharedByUsername" to safeSharer.username,
+                    "sharedByAvatarUrl" to publicAvatarOrBlank(safeSharer.avatarUrl),
+                    "shareCaption" to caption.trim(),
+                    "sharedAtEpochMs" to now
+                )
+                originalPost.attachedTrack?.let { map["attachedTrack"] = trackToMap(it) }
+                db?.getReference("posts/$shareId")
+                    ?.setValue(map)
+                    ?.addOnFailureListener { err ->
+                        _posts.update { current -> current.filterNot { it.id == shareId } }
+                        reportSyncError("chia sẻ bài viết", err)
+                    }
+                db?.getReference("posts/${originalPost.id}/shareCount")
+                    ?.setValue(ServerValue.increment(1))
+                    ?.addOnFailureListener { err ->
+                        reportSyncError("lượt chia sẻ", err)
+                    }
+
+                if (originalPost.author.uid.isNotBlank() && originalPost.author.uid != safeSharer.uid) {
+                    pushCloudActivityNotification(
+                        targetUid = originalPost.author.uid,
+                        type = NotificationType.POST_SHARE,
+                        actor = safeSharer,
+                        targetPostId = originalPost.id,
+                        previewText = caption.trim().ifBlank { originalPost.text.take(70) },
+                        previewImageUrl = publicAvatarOrBlank(originalPost.imageUrls.firstOrNull().orEmpty())
+                    )
+                }
+            } catch (e: Exception) {
+                reportSyncError("chia sẻ bài viết", e)
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
         return sharedEntry
     }
 
     // ================= FRIENDSHIP & BLOCK ACTIONS =================
 
     fun ensureInitialFriendsFor(user: UserProfile) {
-        if (user.uid.isBlank()) return
-        knownUsersByUid[user.uid] = user
-        if (user.uid !in seededFriendUsers) {
-            seededFriendUsers.add(user.uid)
-            // Mặc định kết bạn với Hoàng Nam, Thảo Vy, Quốc Anh (giữ Lan Anh ở trạng thái Kết bạn để tiện kiểm thử)
+        if (isCloudMode || user.uid.isBlank()) return
+        val safeUser = user.copy(email = "")
+        knownUsersByUid[safeUser.uid] = safeUser
+        if (safeUser.uid !in seededFriendUsers) {
+            seededFriendUsers.add(safeUser.uid)
             val initialFriends = setOf(userHoangNam.uid, userThaoVy.uid, userQuocanh.uid)
             _friendshipsByUser.update { map ->
                 val mutable = map.toMutableMap()
-                val mySet = mutable[user.uid].orEmpty() + initialFriends
-                mutable[user.uid] = mySet
+                val mySet = mutable[safeUser.uid].orEmpty() + initialFriends
+                mutable[safeUser.uid] = mySet
                 initialFriends.forEach { fUid ->
-                    mutable[fUid] = mutable[fUid].orEmpty() + user.uid
+                    mutable[fUid] = mutable[fUid].orEmpty() + safeUser.uid
                 }
                 mutable
             }
@@ -714,25 +1910,47 @@ class LatteRepository(context: Context) {
         return otherUid in _blockedByUser.value[currentUid].orEmpty()
     }
 
-    /**
-     * Gửi lời mời kết bạn (KHÔNG tự trở thành bạn bè ngay — phải chờ người nhận xác nhận).
-     */
     fun sendFriendRequest(currentUser: UserProfile, targetUser: UserProfile) {
         if (currentUser.uid == targetUser.uid) return
         if (isBlocked(currentUser.uid, targetUser.uid)) return
         if (targetUser.uid in _friendshipsByUser.value[currentUser.uid].orEmpty()) return
         if (targetUser.uid in _incomingFriendRequests.value[currentUser.uid].orEmpty()) return
-        knownUsersByUid[currentUser.uid] = currentUser
-        knownUsersByUid[targetUser.uid] = targetUser
+        val safeMe = currentUser.copy(email = "")
+        knownUsersByUid[safeMe.uid] = safeMe
+        knownUsersByUid[targetUser.uid] = targetUser.copy(email = "")
+
         _outgoingFriendRequests.update { map ->
             val mutable = map.toMutableMap()
-            mutable[currentUser.uid] = mutable[currentUser.uid].orEmpty() + targetUser.uid
+            mutable[safeMe.uid] = mutable[safeMe.uid].orEmpty() + targetUser.uid
             mutable
         }
         _incomingFriendRequests.update { map ->
             val mutable = map.toMutableMap()
-            mutable[targetUser.uid] = mutable[targetUser.uid].orEmpty() + currentUser.uid
+            mutable[targetUser.uid] = mutable[targetUser.uid].orEmpty() + safeMe.uid
             mutable
+        }
+
+        if (isCloudMode) {
+            try {
+                db?.getReference("outgoing_friend_requests/${safeMe.uid}/${targetUser.uid}")
+                    ?.setValue(true)
+                    ?.addOnFailureListener { err -> reportSyncError("gửi lời mời kết bạn", err) }
+                db?.getReference("friend_requests/${targetUser.uid}/${safeMe.uid}")
+                    ?.setValue(true)
+                    ?.addOnFailureListener { err -> reportSyncError("gửi lời mời kết bạn", err) }
+                pushCloudActivityNotification(
+                    targetUid = targetUser.uid,
+                    type = NotificationType.FRIEND_REQUEST,
+                    actor = safeMe,
+                    targetPostId = null,
+                    previewText = if (safeMe.username.isNotBlank()) "@${safeMe.username}" else safeMe.bio,
+                    previewImageUrl = ""
+                )
+            } catch (e: Exception) {
+                reportSyncError("gửi lời mời kết bạn", e)
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -747,17 +1965,23 @@ class LatteRepository(context: Context) {
             mutable[receiverUid] = mutable[receiverUid].orEmpty() - senderUid
             mutable
         }
+        if (isCloudMode) {
+            try {
+                db?.getReference("outgoing_friend_requests/$senderUid/$receiverUid")?.removeValue()
+                db?.getReference("friend_requests/$receiverUid/$senderUid")?.removeValue()
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
     }
 
-    /**
-     * Nhận lời mời kết bạn mới từ người khác (từ Firebase sau này hoặc giả lập test thông báo).
-     */
     fun receiveFriendRequest(fromUser: UserProfile, toUser: UserProfile): AppNotification? {
         if (fromUser.uid == toUser.uid) return null
         if (isBlocked(toUser.uid, fromUser.uid)) return null
         if (fromUser.uid in _friendshipsByUser.value[toUser.uid].orEmpty()) return null
-        knownUsersByUid[fromUser.uid] = fromUser
-        knownUsersByUid[toUser.uid] = toUser
+        knownUsersByUid[fromUser.uid] = fromUser.copy(email = "")
+        knownUsersByUid[toUser.uid] = toUser.copy(email = "")
 
         _outgoingFriendRequests.update { map ->
             val mutable = map.toMutableMap()
@@ -771,7 +1995,6 @@ class LatteRepository(context: Context) {
             mutable[toUser.uid] = mutable[toUser.uid].orEmpty() + fromUser.uid
             mutable
         }
-
         _notifications.update { list ->
             list.filterNot {
                 it.type == NotificationType.FRIEND_REQUEST &&
@@ -779,43 +2002,76 @@ class LatteRepository(context: Context) {
                     it.requestState == FriendRequestState.PENDING
             }
         }
-
-        return pushActivityNotification(
+        val res = pushActivityNotification(
             type = NotificationType.FRIEND_REQUEST,
             actor = fromUser,
             targetPostId = null,
             previewText = if (fromUser.hometown.isNotBlank()) "Sống tại ${fromUser.hometown}" else fromUser.bio,
             previewImageUrl = ""
         )
+        persistDemoIfNeeded()
+        return res
     }
 
     fun acceptFriendRequest(currentUser: UserProfile, requesterUser: UserProfile) {
         if (currentUser.uid == requesterUser.uid) return
         if (isBlocked(currentUser.uid, requesterUser.uid)) return
-        knownUsersByUid[currentUser.uid] = currentUser
-        knownUsersByUid[requesterUser.uid] = requesterUser
+        val safeMe = currentUser.copy(email = "")
+        knownUsersByUid[safeMe.uid] = safeMe
+        knownUsersByUid[requesterUser.uid] = requesterUser.copy(email = "")
 
-        cancelFriendRequest(requesterUser.uid, currentUser.uid)
-        cancelFriendRequest(currentUser.uid, requesterUser.uid)
+        cancelFriendRequest(requesterUser.uid, safeMe.uid)
+        cancelFriendRequest(safeMe.uid, requesterUser.uid)
 
         _friendshipsByUser.update { map ->
             val mutable = map.toMutableMap()
-            mutable[currentUser.uid] = mutable[currentUser.uid].orEmpty() + requesterUser.uid
-            mutable[requesterUser.uid] = mutable[requesterUser.uid].orEmpty() + currentUser.uid
+            mutable[safeMe.uid] = mutable[safeMe.uid].orEmpty() + requesterUser.uid
+            mutable[requesterUser.uid] = mutable[requesterUser.uid].orEmpty() + safeMe.uid
             mutable
         }
 
+        val matchingNotifIds = _notifications.value
+            .filter {
+                it.type == NotificationType.FRIEND_REQUEST &&
+                    it.actor.uid == requesterUser.uid &&
+                    it.requestState == FriendRequestState.PENDING
+            }
+            .map { it.id }
+
         _notifications.update { list ->
             list.map { item ->
-                if (item.type == NotificationType.FRIEND_REQUEST &&
-                    item.actor.uid == requesterUser.uid &&
-                    item.requestState == FriendRequestState.PENDING
-                ) {
+                if (item.id in matchingNotifIds) {
                     item.copy(isRead = true, requestState = FriendRequestState.ACCEPTED)
-                } else {
-                    item
-                }
+                } else item
             }
+        }
+
+        if (isCloudMode) {
+            try {
+                db?.getReference("friendships/${safeMe.uid}/${requesterUser.uid}")
+                    ?.setValue(true)
+                    ?.addOnFailureListener { err -> reportSyncError("chấp nhận kết bạn", err) }
+                db?.getReference("friendships/${requesterUser.uid}/${safeMe.uid}")
+                    ?.setValue(true)
+                    ?.addOnFailureListener { err -> reportSyncError("chấp nhận kết bạn", err) }
+                matchingNotifIds.forEach { nId ->
+                    db?.getReference("notifications/${safeMe.uid}/$nId")?.updateChildren(
+                        mapOf("isRead" to true, "requestState" to FriendRequestState.ACCEPTED.name)
+                    )
+                }
+                pushCloudActivityNotification(
+                    targetUid = requesterUser.uid,
+                    type = NotificationType.FRIEND_ACCEPTED,
+                    actor = safeMe,
+                    targetPostId = null,
+                    previewText = "Hai bạn đã trở thành bạn bè",
+                    previewImageUrl = ""
+                )
+            } catch (e: Exception) {
+                reportSyncError("chấp nhận kết bạn", e)
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -823,17 +2079,32 @@ class LatteRepository(context: Context) {
         cancelFriendRequest(requesterUid, currentUid)
         cancelFriendRequest(currentUid, requesterUid)
 
+        val matchingNotifIds = _notifications.value
+            .filter {
+                it.type == NotificationType.FRIEND_REQUEST &&
+                    it.actor.uid == requesterUid &&
+                    it.requestState == FriendRequestState.PENDING
+            }
+            .map { it.id }
+
         _notifications.update { list ->
             list.map { item ->
-                if (item.type == NotificationType.FRIEND_REQUEST &&
-                    item.actor.uid == requesterUid &&
-                    item.requestState == FriendRequestState.PENDING
-                ) {
+                if (item.id in matchingNotifIds) {
                     item.copy(isRead = true, requestState = FriendRequestState.DECLINED)
-                } else {
-                    item
-                }
+                } else item
             }
+        }
+        if (isCloudMode) {
+            try {
+                matchingNotifIds.forEach { nId ->
+                    db?.getReference("notifications/$currentUid/$nId")?.updateChildren(
+                        mapOf("isRead" to true, "requestState" to FriendRequestState.DECLINED.name)
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -845,6 +2116,15 @@ class LatteRepository(context: Context) {
             mutable[currentUid] = mutable[currentUid].orEmpty() - targetUid
             mutable[targetUid] = mutable[targetUid].orEmpty() - currentUid
             mutable
+        }
+        if (isCloudMode) {
+            try {
+                db?.getReference("friendships/$currentUid/$targetUid")?.removeValue()
+                db?.getReference("friendships/$targetUid/$currentUid")?.removeValue()
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -863,10 +2143,16 @@ class LatteRepository(context: Context) {
                     item.requestState == FriendRequestState.PENDING
                 ) {
                     item.copy(isRead = true, requestState = FriendRequestState.DECLINED)
-                } else {
-                    item
-                }
+                } else item
             }
+        }
+        if (isCloudMode) {
+            try {
+                db?.getReference("blocks/$currentUid/$targetUid")?.setValue(true)
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -876,9 +2162,49 @@ class LatteRepository(context: Context) {
             mutable[currentUid] = mutable[currentUid].orEmpty() - targetUid
             mutable
         }
+        if (isCloudMode) {
+            try {
+                db?.getReference("blocks/$currentUid/$targetUid")?.removeValue()
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
     }
 
     // ================= ACTIVITY NOTIFICATIONS ACTIONS =================
+
+    private fun pushCloudActivityNotification(
+        targetUid: String,
+        type: NotificationType,
+        actor: UserProfile,
+        targetPostId: String?,
+        previewText: String,
+        previewImageUrl: String
+    ) {
+        if (!isCloudMode || targetUid.isBlank() || targetUid == actor.uid) return
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val id = "notif_${now}_${UUID.randomUUID().toString().take(6)}"
+        val safeActor = actor.copy(email = "")
+        val map = mapOf(
+            "id" to id,
+            "type" to type.name,
+            "actorUid" to safeActor.uid,
+            "actorName" to safeActor.displayName,
+            "actorUsername" to safeActor.username,
+            "actorAvatarUrl" to publicAvatarOrBlank(safeActor.avatarUrl),
+            "targetPostId" to (targetPostId ?: ""),
+            "previewText" to previewText.trim(),
+            "previewImageUrl" to previewImageUrl,
+            "isRead" to false,
+            "requestState" to FriendRequestState.PENDING.name,
+            "createdAtEpochMs" to now
+        )
+        try {
+            db?.getReference("notifications/$targetUid/$id")?.setValue(map)
+        } catch (_: Exception) {
+        }
+    }
 
     fun pushActivityNotification(
         type: NotificationType,
@@ -890,7 +2216,7 @@ class LatteRepository(context: Context) {
         val item = AppNotification(
             id = "notif_${UUID.randomUUID().toString().take(8)}",
             type = type,
-            actor = actor,
+            actor = actor.copy(email = ""),
             targetPostId = targetPostId,
             previewText = previewText.trim(),
             previewImageUrl = previewImageUrl,
@@ -900,6 +2226,7 @@ class LatteRepository(context: Context) {
         )
         _notifications.update { list -> listOf(item) + list }
         onIncomingActivityNotificationListener?.invoke(item)
+        if (!isCloudMode) persistDemoIfNeeded()
         return item
     }
 
@@ -907,18 +2234,82 @@ class LatteRepository(context: Context) {
         _notifications.update { list ->
             list.map { if (it.id == notificationId) it.copy(isRead = true) else it }
         }
+        if (isCloudMode && cloudUid.isNotBlank()) {
+            try {
+                db?.getReference("notifications/$cloudUid/$notificationId/isRead")?.setValue(true)
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
     }
 
     fun markAllNotificationsRead() {
+        val unreadIds = _notifications.value.filter { !it.isRead }.map { it.id }
         _notifications.update { list ->
             list.map { if (!it.isRead) it.copy(isRead = true) else it }
+        }
+        if (isCloudMode && cloudUid.isNotBlank()) {
+            try {
+                unreadIds.forEach { nId ->
+                    db?.getReference("notifications/$cloudUid/$nId/isRead")?.setValue(true)
+                }
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
     fun getAllSampleUsers(): List<UserProfile> =
-        listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)
+        if (isCloudMode) _allUsers.value else listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)
 
     // ================= CHAT & SYNCED MUSIC ACTIONS =================
+
+    private fun safeKey(raw: String): String =
+        raw.replace(Regex("[.#\\$\\[\\]/]"), "_")
+
+    private fun directConversationId(uid1: String, uid2: String): String {
+        val sorted = listOf(safeKey(uid1), safeKey(uid2)).sorted()
+        return "conv_${sorted[0]}_${sorted[1]}"
+    }
+
+    private fun ensureCloudConversationExists(
+        convId: String,
+        myUid: String,
+        partnerUid: String,
+        syncRoomId: String,
+        preview: String,
+        now: Long,
+        onReady: () -> Unit = {}
+    ) {
+        val database = db ?: return
+        if (!isCloudMode) {
+            onReady()
+            return
+        }
+        if (convId in confirmedConversations) {
+            onReady()
+            return
+        }
+        val convMap = mapOf(
+            "convId" to convId,
+            "syncRoomId" to syncRoomId,
+            "participants" to mapOf(myUid to true, partnerUid to true),
+            "lastMessagePreview" to preview,
+            "lastUpdatedEpochMs" to now
+        )
+        database.getReference("conversations/$convId").updateChildren(convMap)
+            .addOnSuccessListener {
+                confirmedConversations.add(convId)
+                ensureMessageListener(convId)
+                ensureSyncRoomListener(syncRoomId)
+                onReady()
+            }
+            .addOnFailureListener { err ->
+                reportSyncError("tạo cuộc trò chuyện", err)
+            }
+    }
 
     fun sendMessage(
         conversationId: String,
@@ -930,18 +2321,23 @@ class LatteRepository(context: Context) {
         stickerLabel: String = "",
         attachedTrack: MusicTrack? = null
     ) {
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val msgId = "msg_${now}_${UUID.randomUUID().toString().take(6)}"
+        val safeSender = sender.copy(email = "")
         val message = ChatMessage(
-            id = "msg_${UUID.randomUUID().toString().take(8)}",
+            id = msgId,
             conversationId = conversationId,
-            sender = sender,
+            sender = safeSender,
             type = type,
             text = text,
             mediaUrl = mediaUrl,
             stickerEmoji = stickerEmoji,
             stickerLabel = stickerLabel,
             attachedTrack = attachedTrack,
-            createdAtEpochMs = System.currentTimeMillis()
+            createdAtEpochMs = now
         )
+        seenMessageIds.add(msgId)
+
         _messagesByConv.update { map ->
             val existing = map[conversationId].orEmpty()
             map + (conversationId to (existing + message))
@@ -955,37 +2351,129 @@ class LatteRepository(context: Context) {
             MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
             MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
         }
+
+        val targetConv = _conversations.value.find { it.id == conversationId }
         _conversations.update { list ->
             list.map { conv ->
                 if (conv.id == conversationId) {
                     conv.copy(
                         lastMessagePreview = preview,
-                        lastUpdatedEpochMs = System.currentTimeMillis(),
+                        lastUpdatedEpochMs = now,
                         unreadCount = 0
                     )
                 } else conv
             }.sortedByDescending { it.lastUpdatedEpochMs }
         }
+
+        if (isCloudMode && targetConv != null) {
+            val database = db ?: return
+            val partnerUid = targetConv.partner.uid
+            val syncRoomId = targetConv.syncRoomId.ifBlank { "sync_$conversationId" }
+            ensureCloudConversationExists(
+                convId = conversationId,
+                myUid = safeSender.uid,
+                partnerUid = partnerUid,
+                syncRoomId = syncRoomId,
+                preview = preview,
+                now = now
+            ) {
+                try {
+                    val msgMap = mutableMapOf<String, Any?>(
+                        "id" to msgId,
+                        "conversationId" to conversationId,
+                        "senderUid" to safeSender.uid,
+                        "senderName" to safeSender.displayName,
+                        "senderUsername" to safeSender.username,
+                        "senderAvatarUrl" to publicAvatarOrBlank(safeSender.avatarUrl),
+                        "type" to type.name,
+                        "text" to text,
+                        "mediaUrl" to mediaUrl,
+                        "stickerEmoji" to stickerEmoji,
+                        "stickerLabel" to stickerLabel,
+                        "createdAtEpochMs" to now
+                    )
+                    attachedTrack?.let { msgMap["attachedTrack"] = trackToMap(it) }
+                    database.getReference("messages/$conversationId/$msgId")
+                        .setValue(msgMap)
+                        .addOnFailureListener { err -> reportSyncError("gửi tin nhắn", err) }
+
+                    database.getReference("user_conversations/${safeSender.uid}/$conversationId").updateChildren(
+                        mapOf(
+                            "convId" to conversationId,
+                            "partnerUid" to partnerUid,
+                            "syncRoomId" to syncRoomId,
+                            "lastMessagePreview" to preview,
+                            "lastUpdatedEpochMs" to now,
+                            "unreadCount" to 0
+                        )
+                    )
+                    database.getReference("user_conversations/$partnerUid/$conversationId").updateChildren(
+                        mapOf(
+                            "convId" to conversationId,
+                            "partnerUid" to safeSender.uid,
+                            "syncRoomId" to syncRoomId,
+                            "lastMessagePreview" to preview,
+                            "lastUpdatedEpochMs" to now,
+                            "unreadCount" to ServerValue.increment(1)
+                        )
+                    )
+                    database.getReference("conversations/$conversationId").updateChildren(
+                        mapOf(
+                            "lastMessagePreview" to preview,
+                            "lastUpdatedEpochMs" to now
+                        )
+                    )
+                } catch (e: Exception) {
+                    reportSyncError("gửi tin nhắn", e)
+                }
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
     }
 
     fun toggleMessageReaction(conversationId: String, messageId: String, userUid: String, emoji: String) {
+        var nextEmoji: String? = null
         _messagesByConv.update { map ->
             val msgs = map[conversationId].orEmpty().map { msg ->
                 if (msg.id != messageId) msg
                 else {
                     val nextReactions = msg.reactions.toMutableMap()
-                    if (nextReactions[userUid] == emoji) nextReactions.remove(userUid)
-                    else nextReactions[userUid] = emoji
+                    if (nextReactions[userUid] == emoji) {
+                        nextReactions.remove(userUid)
+                        nextEmoji = null
+                    } else {
+                        nextReactions[userUid] = emoji
+                        nextEmoji = emoji
+                    }
                     msg.copy(reactions = nextReactions)
                 }
             }
             map + (conversationId to msgs)
+        }
+        if (isCloudMode) {
+            try {
+                val ref = db?.getReference("messages/$conversationId/$messageId/reactions/$userUid")
+                val value = nextEmoji
+                if (value == null) ref?.removeValue() else ref?.setValue(value)
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
     fun markConversationRead(conversationId: String) {
         _conversations.update { list ->
             list.map { if (it.id == conversationId) it.copy(unreadCount = 0) else it }
+        }
+        if (isCloudMode && cloudUid.isNotBlank()) {
+            try {
+                db?.getReference("user_conversations/$cloudUid/$conversationId/unreadCount")?.setValue(0)
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -995,11 +2483,6 @@ class LatteRepository(context: Context) {
     fun getRecentMessages(conversationId: String, limit: Int = 5): List<ChatMessage> =
         _messagesByConv.value[conversationId].orEmpty().takeLast(limit)
 
-    /**
-     * Tiếp nhận tin nhắn mới đến từ người khác (từ Firebase sau này hoặc giả lập test thông báo):
-     * - Ghi tin nhắn vào hội thoại, tăng unreadCount (nếu không đang mở trực tiếp hội thoại đó).
-     * - Kích hoạt onIncomingMessageListener để bật thông báo hệ thống kèm trả lời trực tiếp.
-     */
     fun receiveIncomingMessage(
         conversationId: String,
         sender: UserProfile,
@@ -1015,7 +2498,7 @@ class LatteRepository(context: Context) {
         val message = ChatMessage(
             id = "msg_in_${UUID.randomUUID().toString().take(8)}",
             conversationId = conversationId,
-            sender = sender,
+            sender = sender.copy(email = ""),
             type = type,
             text = text,
             mediaUrl = mediaUrl,
@@ -1028,7 +2511,6 @@ class LatteRepository(context: Context) {
             val existing = map[conversationId].orEmpty()
             map + (conversationId to (existing + message))
         }
-
         val preview = when (type) {
             MessageType.TEXT -> text
             MessageType.IMAGE -> if (text.isNotBlank()) "📷 $text" else "📷 Đã gửi một hình ảnh"
@@ -1037,7 +2519,6 @@ class LatteRepository(context: Context) {
             MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
             MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
         }
-
         var updatedConv: ChatConversation = targetConv
         _conversations.update { list ->
             list.map { conv ->
@@ -1052,8 +2533,8 @@ class LatteRepository(context: Context) {
                 } else conv
             }.sortedByDescending { it.lastUpdatedEpochMs }
         }
-
         onIncomingMessageListener?.invoke(updatedConv, message)
+        if (!isCloudMode) persistDemoIfNeeded()
         return message
     }
 
@@ -1061,27 +2542,71 @@ class LatteRepository(context: Context) {
         val existing = _conversations.value.find { it.partner.uid == partner.uid }
         if (existing != null) return existing
 
-        val convId = "conv_${partner.uid}"
+        val safePartner = partner.copy(email = "")
+        val convId = if (isCloudMode && cloudUid.isNotBlank()) {
+            directConversationId(cloudUid, safePartner.uid)
+        } else {
+            "conv_${safePartner.uid}"
+        }
         val syncId = "sync_$convId"
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val preview = "Hãy gửi lời chào đến ${safePartner.displayName} ✨"
+
         val newConv = ChatConversation(
             id = convId,
-            partner = partner,
-            lastMessagePreview = "Đã kết nối từ Ô nghe nhạc ✨",
-            lastUpdatedEpochMs = System.currentTimeMillis(),
+            partner = safePartner,
+            lastMessagePreview = preview,
+            lastUpdatedEpochMs = now,
             unreadCount = 0,
             syncRoomId = syncId
         )
-        _conversations.update { listOf(newConv) + it }
+        _conversations.update { listOf(newConv) + it.filterNot { c -> c.id == convId } }
+
+        if (isCloudMode && cloudUid.isNotBlank()) {
+            val myUid = cloudUid
+            ensureCloudConversationExists(
+                convId = convId,
+                myUid = myUid,
+                partnerUid = safePartner.uid,
+                syncRoomId = syncId,
+                preview = preview,
+                now = now
+            )
+            try {
+                db?.getReference("user_conversations/$myUid/$convId")?.updateChildren(
+                    mapOf(
+                        "convId" to convId,
+                        "partnerUid" to safePartner.uid,
+                        "syncRoomId" to syncId,
+                        "lastMessagePreview" to preview,
+                        "lastUpdatedEpochMs" to now,
+                        "unreadCount" to 0
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
         return newConv
     }
 
     // ================= MUSIC TIME-SYNC ENGINE =================
 
-    fun joinSyncRoom(roomId: String, roomLabel: String, user: UserProfile, initialTrack: MusicTrack? = null, roomType: String = "CHAT_SHARED") {
+    fun joinSyncRoom(
+        roomId: String,
+        roomLabel: String,
+        user: UserProfile,
+        initialTrack: MusicTrack? = null,
+        roomType: String = "CHAT_SHARED"
+    ) {
+        val safeUser = user.copy(email = "")
+        if (isCloudMode) ensureSyncRoomListener(roomId)
+
         _syncRooms.update { rooms ->
             val existing = rooms[roomId]
             val updated = if (existing != null) {
-                val listeners = (existing.listenerProfiles.filterNot { it.uid == user.uid } + user)
+                val listeners = (existing.listenerProfiles.filterNot { it.uid == safeUser.uid } + safeUser)
                 existing.copy(
                     listenerProfiles = listeners,
                     currentTrack = existing.currentTrack ?: initialTrack
@@ -1095,9 +2620,9 @@ class LatteRepository(context: Context) {
                     isPlaying = initialTrack != null,
                     positionSeconds = 0f,
                     lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
-                    updatedByUid = user.uid,
+                    updatedByUid = safeUser.uid,
                     roomType = roomType,
-                    listenerProfiles = listOf(user)
+                    listenerProfiles = listOf(safeUser)
                 )
             }
             pushRoomToFirebaseIfConfigured(updated)
@@ -1114,20 +2639,22 @@ class LatteRepository(context: Context) {
         playImmediately: Boolean = true,
         roomType: String = "CHAT_SHARED"
     ) {
+        val safeActor = actor.copy(email = "")
+        if (isCloudMode) ensureSyncRoomListener(roomId)
+
         _syncRooms.update { rooms ->
             val existing = rooms[roomId]
-            // Bỏ hàng chờ: thay thế hoàn toàn bài trước bằng bài vừa thêm và phát ngay từ 0s
             val nextState = SyncPlaybackState(
                 roomId = roomId,
                 roomLabel = existing?.roomLabel?.ifBlank { roomLabel } ?: roomLabel,
                 currentTrack = track,
                 queue = listOf(track),
-                isPlaying = true,
+                isPlaying = playImmediately,
                 positionSeconds = 0f,
                 lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
-                updatedByUid = actor.uid,
+                updatedByUid = safeActor.uid,
                 roomType = existing?.roomType ?: roomType,
-                listenerProfiles = (existing?.listenerProfiles.orEmpty().filterNot { it.uid == actor.uid } + actor)
+                listenerProfiles = (existing?.listenerProfiles.orEmpty().filterNot { it.uid == safeActor.uid } + safeActor)
             )
             pushRoomToFirebaseIfConfigured(nextState)
             rooms + (roomId to nextState)
@@ -1149,8 +2676,6 @@ class LatteRepository(context: Context) {
         }
     }
 
-
-
     fun linkSyncRoomToBox(syncRoomId: String, boxId: String) {
         syncRoomToBoxId.entries.removeAll { it.value == boxId && it.key != syncRoomId }
         syncRoomToBoxId[syncRoomId] = boxId
@@ -1166,13 +2691,15 @@ class LatteRepository(context: Context) {
         syncRoomToBoxId.entries.removeAll { it.value == boxId }
         removed?.let { box ->
             _syncRooms.update { rooms -> rooms - box.syncRoomId }
-            if (hasFirebase) {
+            if (hasFirebase && isCloudMode) {
                 try {
-                    FirebaseDatabase.getInstance().getReference("sync_rooms/${box.syncRoomId}").removeValue()
+                    db?.getReference("listening_boxes/${box.id}")?.removeValue()
+                    db?.getReference("sync_rooms/${box.syncRoomId}")?.removeValue()
                 } catch (_: Exception) {
                 }
             }
         }
+        if (!isCloudMode) persistDemoIfNeeded()
         return removed
     }
 
@@ -1182,74 +2709,86 @@ class LatteRepository(context: Context) {
         val linkedBoxId = syncRoomToBoxId.remove(roomId)
             ?: _listeningBoxes.value.find { it.syncRoomId == roomId }?.id
 
+        val clearedState = existing?.copy(
+            currentTrack = null,
+            queue = emptyList(),
+            isPlaying = false,
+            positionSeconds = 0f,
+            lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
+            updatedByUid = user.uid,
+            listenerProfiles = existing.listenerProfiles.filterNot { it.uid == user.uid }
+        )
+
         _syncRooms.update { rooms ->
-            val cur = rooms[roomId] ?: return@update rooms
-            // Thoát trình nghe nhạc = tắt nhạc hoàn toàn (xoá bài đang phát, hàng chờ & trạng thái phát)
-            rooms + (roomId to cur.copy(
-                currentTrack = null,
-                queue = emptyList(),
-                isPlaying = false,
-                positionSeconds = 0f,
-                listenerProfiles = cur.listenerProfiles.filterNot { it.uid == user.uid }
-            ))
+            if (clearedState != null) rooms + (roomId to clearedState) else rooms
         }
         _activeSyncRoomId.value = null
 
-        // Tự động xoá lời mời trên tab Kết nối nếu 1 người thoát nghe nhạc từ lời mời đó
+        if (isCloudMode && clearedState != null) {
+            pushRoomToFirebaseIfConfigured(clearedState)
+        }
+
         val removedBox = linkedBoxId?.let { removeListeningBoxAndRoom(it) }
 
-        // Nếu thoát trình nghe nhạc chung trong đoạn hội thoại -> gửi thông báo cho bên kia biết
         if (existing?.roomType == "CHAT_SHARED") {
             val matchedConv = _conversations.value.find { it.syncRoomId == roomId }
             if (matchedConv != null) {
-                val noticeMsg = ChatMessage(
-                    id = "msg_leave_${UUID.randomUUID().toString().take(8)}",
+                sendMessage(
                     conversationId = matchedConv.id,
                     sender = user,
                     type = MessageType.TEXT,
-                    text = "🔔 ${user.displayName} đã rời nghe nhạc chung",
-                    createdAtEpochMs = System.currentTimeMillis()
+                    text = "🔔 ${user.displayName} đã rời nghe nhạc chung"
                 )
-                _messagesByConv.update { map ->
-                    val list = map[matchedConv.id].orEmpty()
-                    map + (matchedConv.id to (list + noticeMsg))
-                }
-                _conversations.update { list ->
-                    list.map { conv ->
-                        if (conv.id == matchedConv.id) {
-                            conv.copy(
-                                lastMessagePreview = "🔔 ${user.displayName} đã rời nghe nhạc chung",
-                                lastUpdatedEpochMs = System.currentTimeMillis()
-                            )
-                        } else conv
-                    }
-                }
             }
         }
         return removedBox
     }
 
     private fun pushRoomToFirebaseIfConfigured(state: SyncPlaybackState) {
-        if (!hasFirebase) return
+        if (!hasFirebase || !isCloudMode) return
         try {
-            val ref = FirebaseDatabase.getInstance().getReference("sync_rooms/${state.roomId}")
-            ref.setValue(
-                mapOf(
-                    "roomId" to state.roomId,
-                    "videoId" to (state.currentTrack?.videoId ?: ""),
-                    "title" to (state.currentTrack?.title ?: ""),
-                    "artist" to (state.currentTrack?.artist ?: ""),
-                    "isPlaying" to state.isPlaying,
-                    "positionSeconds" to state.positionSeconds,
-                    "lastUpdatedEpochMs" to state.lastUpdatedEpochMs,
-                    "updatedByUid" to state.updatedByUid
-                )
+            val ref = db?.getReference("sync_rooms/${state.roomId}") ?: return
+            val listenersMap = state.listenerProfiles
+                .filter { it.uid.isNotBlank() }
+                .associate { it.uid to true }
+            val payload = mutableMapOf<String, Any?>(
+                "roomId" to state.roomId,
+                "roomLabel" to state.roomLabel,
+                "roomType" to state.roomType,
+                "isPlaying" to state.isPlaying,
+                "positionSeconds" to state.positionSeconds,
+                "lastUpdatedEpochMs" to state.lastUpdatedEpochMs,
+                "updatedByUid" to state.updatedByUid,
+                "listeners" to listenersMap,
+                "videoId" to (state.currentTrack?.videoId ?: ""),
+                "title" to (state.currentTrack?.title ?: ""),
+                "artist" to (state.currentTrack?.artist ?: "")
             )
+            state.currentTrack?.let { payload["track"] = trackToMap(it) }
+            ref.setValue(payload)
         } catch (_: Exception) {
         }
     }
 
-    // ================= CONNECT (Ô NGHE NHẠC VỚI NGƯỜI LẠ) =================
+    // ================= CONNECT (Ô NGHE NHẠC) =================
+
+    private fun boxToMap(box: ListeningBox): Map<String, Any?> = mutableMapOf(
+        "id" to box.id,
+        "hostUid" to box.host.uid,
+        "hostName" to box.host.displayName,
+        "hostUsername" to box.host.username,
+        "hostAvatarUrl" to publicAvatarOrBlank(box.host.avatarUrl),
+        "guestUid" to (box.guest?.uid ?: ""),
+        "guestName" to (box.guest?.displayName ?: ""),
+        "guestUsername" to (box.guest?.username ?: ""),
+        "guestAvatarUrl" to publicAvatarOrBlank(box.guest?.avatarUrl ?: ""),
+        "track" to trackToMap(box.track),
+        "vibeTag" to box.vibeTag,
+        "inviteNote" to box.inviteNote,
+        "syncRoomId" to box.syncRoomId,
+        "floatingEmojis" to box.floatingEmojis,
+        "createdAtEpochMs" to box.createdAtEpochMs
+    )
 
     fun createListeningBox(
         host: UserProfile,
@@ -1257,69 +2796,105 @@ class LatteRepository(context: Context) {
         vibeTag: String,
         inviteNote: String
     ): ListeningBox {
-        val boxId = "box_${UUID.randomUUID().toString().take(8)}"
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val boxId = "box_${now}_${UUID.randomUUID().toString().take(6)}"
         val syncRoomId = "sync_$boxId"
+        val safeHost = host.copy(email = "")
         val newBox = ListeningBox(
             id = boxId,
-            host = host,
-            guest = null, // Khởi tạo với Avatar Bí Ẩn (?) chờ người lạ bấm vào
+            host = safeHost,
+            guest = null,
             track = track,
             vibeTag = vibeTag,
             inviteNote = inviteNote.ifBlank { "Vào nghe cùng mình bài này nhé!" },
             syncRoomId = syncRoomId,
-            createdAtEpochMs = System.currentTimeMillis()
+            createdAtEpochMs = now
         )
-        _listeningBoxes.update { listOf(newBox) + it }
+        _listeningBoxes.update { listOf(newBox) + it.filterNot { b -> b.id == boxId } }
+        if (isCloudMode) {
+            try {
+                db?.getReference("listening_boxes/$boxId")
+                    ?.setValue(boxToMap(newBox))
+                    ?.addOnFailureListener { err -> reportSyncError("tạo ô nghe nhạc", err) }
+            } catch (e: Exception) {
+                reportSyncError("tạo ô nghe nhạc", e)
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
         linkSyncRoomToBox(syncRoomId, boxId)
         joinSyncRoom(
             roomId = syncRoomId,
-            roomLabel = "Ô nghe nhạc • ${host.displayName}",
-            user = host,
+            roomLabel = "Ô nghe nhạc • ${safeHost.displayName}",
+            user = safeHost,
             initialTrack = track,
             roomType = "CONNECT_BOX"
         )
         return newBox
     }
 
-    /**
-     * Khi người dùng bấm vào Ô nghe nhạc của người lạ:
-     * - Nếu chưa có người nghe cùng (guest == null) và người bấm không phải chủ phòng -> cập nhật Avatar người nghe cùng!
-     * - Đồng bộ hóa thời gian phát nhạc của cả 2 người.
-     */
     fun enterListeningBox(
         boxId: String,
         user: UserProfile,
         autoJoinSync: Boolean = true
     ): ListeningBox? {
+        val safeUser = user.copy(email = "")
         var entered: ListeningBox? = null
         var isFullForThirdUser = false
         val previousBoxIdsToUnlink = mutableListOf<String>()
         val targetBoxCheck = _listeningBoxes.value.find { it.id == boxId }
-        if (targetBoxCheck != null && targetBoxCheck.guest != null && targetBoxCheck.host.uid != user.uid && targetBoxCheck.guest.uid != user.uid) {
+        if (targetBoxCheck != null &&
+            targetBoxCheck.guest != null &&
+            targetBoxCheck.host.uid != safeUser.uid &&
+            targetBoxCheck.guest.uid != safeUser.uid
+        ) {
             return null
         }
 
         _listeningBoxes.update { list ->
             list.map { box ->
                 if (box.id != boxId) {
-                    // Giải phóng ghế cũ nếu người dùng chuyển sang một Ô nghe nhạc khác (tránh trùng tên ở 2 ô)
-                    if (box.guest?.uid == user.uid) {
+                    if (box.guest?.uid == safeUser.uid) {
                         previousBoxIdsToUnlink.add(box.id)
+                        if (isCloudMode) {
+                            try {
+                                db?.getReference("listening_boxes/${box.id}")?.updateChildren(
+                                    mapOf(
+                                        "guestUid" to "",
+                                        "guestName" to "",
+                                        "guestUsername" to "",
+                                        "guestAvatarUrl" to ""
+                                    )
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }
                         box.copy(guest = null)
-                    } else {
-                        box
-                    }
+                    } else box
                 } else {
-                    val isHost = box.host.uid == user.uid
-                    val isGuest = box.guest?.uid == user.uid
+                    val isHost = box.host.uid == safeUser.uid
+                    val isGuest = box.guest?.uid == safeUser.uid
                     when {
                         isHost || isGuest -> {
                             entered = box
                             box
                         }
                         box.guest == null -> {
-                            val updatedBox = box.copy(guest = user)
+                            val updatedBox = box.copy(guest = safeUser)
                             entered = updatedBox
+                            if (isCloudMode) {
+                                try {
+                                    db?.getReference("listening_boxes/${box.id}")?.updateChildren(
+                                        mapOf(
+                                            "guestUid" to safeUser.uid,
+                                            "guestName" to safeUser.displayName,
+                                            "guestUsername" to safeUser.username,
+                                            "guestAvatarUrl" to publicAvatarOrBlank(safeUser.avatarUrl)
+                                        )
+                                    )
+                                } catch (_: Exception) {
+                                }
+                            }
                             updatedBox
                         }
                         else -> {
@@ -1335,6 +2910,7 @@ class LatteRepository(context: Context) {
             val stale = previousBoxIdsToUnlink.toSet()
             syncRoomToBoxId.entries.removeAll { it.value in stale }
         }
+        if (!isCloudMode) persistDemoIfNeeded()
         if (autoJoinSync) {
             entered?.let { box ->
                 linkSyncRoomToBox(box.syncRoomId, box.id)
@@ -1346,7 +2922,7 @@ class LatteRepository(context: Context) {
                 joinSyncRoom(
                     roomId = box.syncRoomId,
                     roomLabel = label,
-                    user = user,
+                    user = safeUser,
                     initialTrack = box.track,
                     roomType = "CONNECT_BOX"
                 )
@@ -1381,29 +2957,61 @@ class LatteRepository(context: Context) {
     }
 
     fun sendBoxReaction(boxId: String, emoji: String) {
+        var nextEmojis: List<String> = emptyList()
         _listeningBoxes.update { list ->
             list.map { box ->
                 if (box.id == boxId) {
-                    box.copy(floatingEmojis = (box.floatingEmojis + emoji).takeLast(12))
+                    nextEmojis = (box.floatingEmojis + emoji).takeLast(12)
+                    box.copy(floatingEmojis = nextEmojis)
                 } else box
             }
+        }
+        if (isCloudMode && nextEmojis.isNotEmpty()) {
+            try {
+                db?.getReference("listening_boxes/$boxId/floatingEmojis")?.setValue(nextEmojis)
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
     fun sendBoxQuickMessage(boxId: String, sender: UserProfile, text: String) {
         if (text.isBlank()) return
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val msgId = "bmsg_${now}_${UUID.randomUUID().toString().take(6)}"
+        val safeSender = sender.copy(email = "")
         val msg = ChatMessage(
-            id = "bmsg_${UUID.randomUUID().toString().take(8)}",
+            id = msgId,
             conversationId = boxId,
-            sender = sender,
+            sender = safeSender,
             type = MessageType.TEXT,
             text = text.trim(),
-            createdAtEpochMs = System.currentTimeMillis()
+            createdAtEpochMs = now
         )
         _listeningBoxes.update { list ->
             list.map { box ->
                 if (box.id == boxId) box.copy(roomMessages = box.roomMessages + msg) else box
             }
+        }
+        if (isCloudMode) {
+            try {
+                val map = mapOf(
+                    "id" to msgId,
+                    "conversationId" to boxId,
+                    "senderUid" to safeSender.uid,
+                    "senderName" to safeSender.displayName,
+                    "senderUsername" to safeSender.username,
+                    "senderAvatarUrl" to publicAvatarOrBlank(safeSender.avatarUrl),
+                    "type" to MessageType.TEXT.name,
+                    "text" to msg.text,
+                    "createdAtEpochMs" to now
+                )
+                db?.getReference("listening_boxes/$boxId/roomMessages/$msgId")?.setValue(map)
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
         }
     }
 
@@ -1419,6 +3027,19 @@ class LatteRepository(context: Context) {
                 } else box
             }
         }
+        if (isCloudMode) {
+            try {
+                db?.getReference("listening_boxes/$boxId/track")?.setValue(trackToMap(newTrack))
+            } catch (_: Exception) {
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
         syncId?.let { playTrackInSyncRoom(it, label, newTrack, actor, playImmediately = true) }
+    }
+
+    companion object {
+        private const val DEFAULT_RTDB_URL =
+            "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"
     }
 }

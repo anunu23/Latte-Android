@@ -8,11 +8,13 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.decode.VideoFrameDecoder
 import com.google.firebase.FirebaseApp
+import com.google.firebase.database.FirebaseDatabase
 import com.google.samples.latte.data.AuthRepository
 import com.google.samples.latte.data.LatteRepository
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.notification.ActivityNotificationHelper
 import com.google.samples.latte.notification.MessageNotificationHelper
+import com.google.samples.latte.util.DataUriFetcher
 
 class LatteApp : Application(), ImageLoaderFactory {
 
@@ -44,6 +46,17 @@ class LatteApp : Application(), ImageLoaderFactory {
             FirebaseApp.initializeApp(this) != null || FirebaseApp.getApps(this).isNotEmpty()
         } catch (_: Exception) {
             false
+        }
+
+        // Bật lưu đệm ngoại tuyến (SQLite disk cache) của Firebase RTDB TRƯỚC mọi lệnh getReference()
+        if (isFirebaseConfigured) {
+            try {
+                val appUrl = FirebaseApp.getInstance().options.databaseUrl
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"
+                FirebaseDatabase.getInstance(appUrl).setPersistenceEnabled(true)
+            } catch (_: Exception) {
+            }
         }
 
         authRepository = AuthRepository()
@@ -93,6 +106,8 @@ class LatteApp : Application(), ImageLoaderFactory {
                 } else {
                     add(GifDecoder.Factory())
                 }
+                add(DataUriFetcher.UriFactory())
+                add(DataUriFetcher.StringFactory())
                 add(VideoFrameDecoder.Factory())
             }
             .crossfade(true)

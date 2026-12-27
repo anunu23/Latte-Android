@@ -221,6 +221,25 @@ fun FeedScreen(
                 }
             }
 
+            if (posts.isEmpty()) {
+                item(key = "feed_empty_state", contentType = "empty") {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Chưa có bài viết nào. Hãy đăng bài đầu tiên hoặc sang tab Kết nối để tìm bạn bè!",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp)
+                        )
+                    }
+                }
+            }
+
             itemsIndexed(
                 items = posts,
                 key = { _, it -> it.id },
@@ -484,8 +503,11 @@ internal fun FeedPostCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val timeLabel = remember(post.createdAtEpochMs, refreshTick) {
+                        TimeFormatters.relativeTimeVi(post.createdAtEpochMs)
+                    }
                     Text(
-                        text = remember(post.createdAtEpochMs, refreshTick) { TimeFormatters.relativeTimeVi(post.createdAtEpochMs) },
+                        text = if (post.author.username.isNotBlank()) "@${post.author.username} • $timeLabel" else timeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

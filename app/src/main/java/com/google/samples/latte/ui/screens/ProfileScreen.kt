@@ -34,7 +34,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
@@ -54,6 +57,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -71,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,6 +106,8 @@ import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.theme.expressivePressScale
 import com.google.samples.latte.ui.theme.stretchOverscroll
+import com.google.samples.latte.util.SearchUtils
+import kotlinx.coroutines.delay
 
 private enum class ProfilePostFilter(val label: String) {
     ALL("Tất cả"),
@@ -131,6 +138,7 @@ fun ProfileScreen(
     onUnblockUser: (UserProfile) -> Unit = {},
     onUpdateProfile: (
         displayName: String,
+        username: String,
         bio: String,
         hometown: String,
         birthDate: String,
@@ -138,6 +146,7 @@ fun ProfileScreen(
         avatarUrl: String,
         coverUrl: String
     ) -> Unit,
+    onCheckUsernameAvailability: suspend (String) -> Result<Boolean> = { Result.success(true) },
     onToggleLike: (String) -> Unit,
     onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
     onShareToProfile: (post: FeedPost, caption: String) -> Unit,
@@ -166,6 +175,7 @@ fun ProfileScreen(
         if (uri != null && isOwnProfile) {
             onUpdateProfile(
                 profileUser.displayName,
+                profileUser.username,
                 profileUser.bio,
                 profileUser.hometown,
                 profileUser.birthDate,
@@ -182,6 +192,7 @@ fun ProfileScreen(
         if (uri != null && isOwnProfile) {
             onUpdateProfile(
                 profileUser.displayName,
+                profileUser.username,
                 profileUser.bio,
                 profileUser.hometown,
                 profileUser.birthDate,
@@ -559,7 +570,7 @@ fun ProfileScreen(
                 }
             }
 
-            // 2. Tên hiển thị, Email & Bio
+            // 2. Tên hiển thị, @username (ẩn email) & Bio
             item(key = "profile_identity", contentType = "identity") {
                 Column(
                     modifier = Modifier
@@ -572,11 +583,12 @@ fun ProfileScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    if (profileUser.email.isNotBlank()) {
+                    if (profileUser.username.isNotBlank()) {
                         Text(
-                            text = profileUser.email,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "@${profileUser.username}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                     if (profileUser.bio.isNotBlank()) {
@@ -1121,9 +1133,10 @@ fun ProfileScreen(
     if (showEditSheet && isOwnProfile) {
         EditProfileModalSheet(
             user = profileUser,
+            onCheckUsernameAvailability = onCheckUsernameAvailability,
             onDismiss = { showEditSheet = false },
-            onSave = { name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl ->
-                onUpdateProfile(name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl)
+            onSave = { name, username, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl ->
+                onUpdateProfile(name, username, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl)
                 showEditSheet = false
             }
         )
@@ -1403,7 +1416,14 @@ private fun FriendsListModalSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val subtitle = friend.hometown.ifBlank { friend.bio }
+                                val subtitle = buildString {
+                                    if (friend.username.isNotBlank()) append("@${friend.username}")
+                                    val extra = friend.hometown.ifBlank { friend.bio }
+                                    if (extra.isNotBlank()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(extra)
+                                    }
+                                }
                                 if (subtitle.isNotBlank()) {
                                     Text(
                                         text = subtitle,
@@ -1477,9 +1497,11 @@ private fun ProfileInfoRow(
 @Composable
 private fun EditProfileModalSheet(
     user: UserProfile,
+    onCheckUsernameAvailability: suspend (String) -> Result<Boolean>,
     onDismiss: () -> Unit,
     onSave: (
         displayName: String,
+        username: String,
         bio: String,
         hometown: String,
         birthDate: String,
@@ -1490,7 +1512,43 @@ private fun EditProfileModalSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var displayName by remember { mutableStateOf(user.displayName) }
+    var username by remember { mutableStateOf(user.username) }
+    var usernameStatus by remember { mutableStateOf("unchanged") }
+    var usernameHint by remember { mutableStateOf("") }
     var bio by remember { mutableStateOf(user.bio) }
+
+    val normalizedNew = remember(username) { SearchUtils.normalizeUsername(username) }
+    val originalNormalized = remember(user.username) { SearchUtils.normalizeUsername(user.username) }
+
+    LaunchedEffect(normalizedNew, originalNormalized) {
+        if (normalizedNew == originalNormalized && normalizedNew.isNotBlank()) {
+            usernameStatus = "unchanged"
+            usernameHint = ""
+            return@LaunchedEffect
+        }
+        val err = SearchUtils.validateUsername(normalizedNew)
+        if (err != null) {
+            usernameStatus = "invalid"
+            usernameHint = err
+            return@LaunchedEffect
+        }
+        usernameStatus = "checking"
+        usernameHint = "Đang kiểm tra @$normalizedNew..."
+        delay(380L)
+        val res = onCheckUsernameAvailability(normalizedNew)
+        res.onSuccess { ok ->
+            if (ok) {
+                usernameStatus = "ok"
+                usernameHint = "Có thể sử dụng @$normalizedNew"
+            } else {
+                usernameStatus = "taken"
+                usernameHint = "Username @$normalizedNew đã có người dùng"
+            }
+        }.onFailure { e ->
+            usernameStatus = "invalid"
+            usernameHint = e.message ?: "Không kiểm tra được username"
+        }
+    }
     var hometown by remember { mutableStateOf(user.hometown) }
     var birthDate by remember { mutableStateOf(user.birthDate) }
     var hobbiesInput by remember { mutableStateOf(user.hobbies.joinToString(", ")) }
@@ -1572,8 +1630,41 @@ private fun EditProfileModalSheet(
 
             OutlinedTextField(
                 value = displayName,
-                onValueChange = { displayName = it },
-                label = { Text("Tên hiển thị") },
+                onValueChange = { displayName = it.take(40) },
+                label = { Text("Tên hiển thị (cho phép trùng lặp)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = SearchUtils.sanitizeUsernameInput(it) },
+                label = { Text("Username (không trùng lặp)") },
+                leadingIcon = { Icon(Icons.Rounded.AlternateEmail, contentDescription = null) },
+                isError = usernameStatus == "invalid" || usernameStatus == "taken",
+                supportingText = {
+                    if (usernameHint.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            when (usernameStatus) {
+                                "checking" -> CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                                "ok" -> Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF1E8E3E), modifier = Modifier.size(14.dp))
+                                "invalid", "taken" -> Icon(Icons.Rounded.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+                            }
+                            Text(
+                                text = usernameHint,
+                                color = if (usernameStatus == "ok") Color(0xFF1E8E3E)
+                                else if (usernameStatus == "invalid" || usernameStatus == "taken") MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Text("3–24 ký tự: chữ thường (a-z), số (0-9) hoặc _")
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -1642,9 +1733,12 @@ private fun EditProfileModalSheet(
                 }
             }
 
+            val canSave = displayName.isNotBlank() &&
+                (usernameStatus == "unchanged" || usernameStatus == "ok")
             Button(
+                enabled = canSave,
                 onClick = {
-                    onSave(displayName, bio, hometown, birthDate, parsedHobbies, avatarUrl, coverUrl)
+                    onSave(displayName, normalizedNew, bio, hometown, birthDate, parsedHobbies, avatarUrl, coverUrl)
                 },
                 shape = RoundedCornerShape(50),
                 modifier = Modifier

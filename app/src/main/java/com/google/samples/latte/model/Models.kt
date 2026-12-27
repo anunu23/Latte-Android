@@ -52,6 +52,7 @@ data class AppNotification(
 data class UserProfile(
     val uid: String = "",
     val displayName: String = "",
+    val username: String = "",
     val email: String = "",
     val avatarUrl: String = "",
     val coverUrl: String = "",
