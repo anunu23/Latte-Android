@@ -18,9 +18,8 @@ import com.google.samples.latte.notification.ActivityNotificationHelper
 import com.google.samples.latte.notification.MessageNotificationHelper
 import com.google.samples.latte.service.MusicPlaybackService
 import kotlinx.coroutines.flow.MutableStateFlow
-import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -37,14 +36,11 @@ import com.google.samples.latte.ui.theme.CrispOutEasing
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlin.math.max
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -401,8 +397,6 @@ fun LatteAppRoot(
             var retainedProfileUid by remember { mutableStateOf<String?>(null) }
             val profileProgress = remember { Animatable(if (viewingProfileUid != null) 1f else 0f, visibilityThreshold = 0.001f) }
             var profileAnimJob by remember { mutableStateOf<Job?>(null) }
-            var isProfilePredictiveBack by remember { mutableStateOf(false) }
-            var profileSwipeEdge by remember { mutableFloatStateOf(1f) }
             var profileOriginRect by remember { mutableStateOf<Rect?>(null) }
             var profileOriginAvatarUrl by remember { mutableStateOf("") }
             var openChatMusicSheetTrigger by remember { mutableStateOf(false) }
@@ -503,7 +497,6 @@ fun LatteAppRoot(
                 if (targetConv != null) {
                     viewingProfileUid = null
                     retainedProfileUid = null
-                    isProfilePredictiveBack = false
                     activeChatConvId = targetConv.id
                     vm.repository.markConversationRead(targetConv.id)
                     MessageNotificationHelper.cancelForConversation(context, targetConv.id)
@@ -517,7 +510,6 @@ fun LatteAppRoot(
                 if (pendingOpenNotifications) {
                     viewingProfileUid = null
                     retainedProfileUid = null
-                    isProfilePredictiveBack = false
                     activeChatConvId = null
                     switchToTab(MainTab.NOTIFICATIONS)
                     onConsumedOpenNotifications()
@@ -526,52 +518,26 @@ fun LatteAppRoot(
 
             val openProfile: (UserProfile, Rect?) -> Unit = { user, originRect ->
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                val wasClosed = retainedProfileUid == null
                 retainedProfileUid = user.uid
                 viewingProfileUid = user.uid
                 profileOriginRect = originRect?.takeIf { it.width > 1f && it.height > 1f }
                 profileOriginAvatarUrl = user.avatarUrl.ifBlank {
                     "https://i.pravatar.cc/200?u=${user.uid}"
                 }
-                if (wasClosed) {
-                    isProfilePredictiveBack = false
-                    profileSwipeEdge = 1f
-                }
                 profileAnimJob?.cancel()
                 profileAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     profileProgress.snapTo(0f)
                     profileProgress.animateTo(1f, motion.containerExpandSpec())
-                    isProfilePredictiveBack = false
                 }
             }
 
-            val closeProfile: (Boolean) -> Unit = { keepPredictiveStyle ->
-                if (!keepPredictiveStyle) {
-                    isProfilePredictiveBack = false
-                }
+            val closeProfile: () -> Unit = {
                 viewingProfileUid = null
                 profileAnimJob?.cancel()
                 profileAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     profileProgress.animateTo(0f, motion.containerCollapseSpec())
                     retainedProfileUid = null
                     profileOriginRect = null
-                    isProfilePredictiveBack = false
-                }
-            }
-
-            PredictiveBackHandler(enabled = viewingProfileUid != null && !showSettingsSheet) { progress: Flow<BackEventCompat> ->
-                try {
-                    progress.collect { backEvent ->
-                        isProfilePredictiveBack = true
-                        profileSwipeEdge = if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                        profileProgress.snapTo((1f - backEvent.progress * 0.36f).coerceIn(0.64f, 1f))
-                    }
-                    closeProfile(true)
-                } catch (_: CancellationException) {
-                    if (viewingProfileUid != null) {
-                        profileProgress.animateTo(1f, motion.profileEnterSpec())
-                        isProfilePredictiveBack = false
-                    }
                 }
             }
 
@@ -949,6 +915,7 @@ fun LatteAppRoot(
                                         )
                                     }
                                 },
+                                isCoveredByOverlay = viewingProfileUid != null || showSettingsSheet,
                                 bottomBarInset = overlayBottomBarInset
                             )
                         }
@@ -964,7 +931,64 @@ fun LatteAppRoot(
                                     vm.createNewListeningBox(url, vibe, note, onCreated)
                                 },
                                 onEnterBox = { box ->
-                                    vm.repository.enterListeningBox(box.id, loggedInUser)
+                                    val prePartner = when {
+                                        box.host.uid != loggedInUser.uid -> box.host
+                                        box.guest != null && box.guest.uid != loggedInUser.uid -> box.guest
+                                        else -> null
+                                    }
+                                    if (prePartner != null && vm.repository.isBlocked(loggedInUser.uid, prePartner.uid)) {
+                                        vm.showMessage("Bạn đã chặn ${prePartner.displayName}. Hãy bỏ chặn để nghe chung và nhắn tin.")
+                                        false
+                                    } else {
+                                        val entered = vm.repository.enterListeningBox(
+                                            boxId = box.id,
+                                            user = loggedInUser,
+                                            autoJoinSync = false
+                                        )
+                                        if (entered == null) {
+                                            false
+                                        } else if (prePartner != null) {
+                                            val conv = vm.repository.startOrOpenDirectChat(prePartner)
+                                            vm.repository.markConversationRead(conv.id)
+                                            MessageNotificationHelper.cancelForConversation(context, conv.id)
+                                            val existingRoom = syncRooms[conv.syncRoomId]
+                                            val isSameTrackLoaded = existingRoom?.currentTrack?.videoId == entered.track.videoId &&
+                                                activeSyncState?.roomId == conv.syncRoomId
+                                            if (isSameTrackLoaded && existingRoom != null) {
+                                                if (!existingRoom.isPlaying) {
+                                                    vm.repository.updateSyncPlayback(
+                                                        roomId = conv.syncRoomId,
+                                                        isPlaying = true,
+                                                        positionSeconds = existingRoom.expectedPositionNow(serverOffsetMs),
+                                                        actorUid = loggedInUser.uid
+                                                    )
+                                                }
+                                            } else {
+                                                vm.repository.playTrackInSyncRoom(
+                                                    roomId = conv.syncRoomId,
+                                                    roomLabel = "Nghe chung • ${prePartner.displayName}",
+                                                    track = entered.track,
+                                                    actor = loggedInUser,
+                                                    playImmediately = true,
+                                                    roomType = "CHAT_SHARED"
+                                                )
+                                            }
+                                            activeChatConvId = conv.id
+                                            switchToTab(MainTab.CHAT)
+                                            false
+                                        } else {
+                                            // Chủ ô tự mở lại ô nghe nhạc đang chờ người lạ tham gia
+                                            vm.repository.playTrackInSyncRoom(
+                                                roomId = entered.syncRoomId,
+                                                roomLabel = "Ô nghe nhạc • ${entered.host.displayName}",
+                                                track = entered.track,
+                                                actor = loggedInUser,
+                                                playImmediately = true,
+                                                roomType = "CONNECT_BOX"
+                                            )
+                                            true
+                                        }
+                                    }
                                 },
                                 onLeaveBox = { box ->
                                     vm.repository.leaveListeningBox(box.id, loggedInUser.uid)
@@ -1139,6 +1163,12 @@ fun LatteAppRoot(
             }
 
             if (activeProfileUser != null) {
+                // Đặt BackHandler sau Scaffold để ưu tiên đóng Trang cá nhân trước phòng chat bên dưới,
+                // đồng thời chạy đúng hiệu ứng thu gọn về avatar như khi nhấn nút mũi tên quay lại
+                BackHandler(enabled = viewingProfileUid != null && !showSettingsSheet) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    closeProfile()
+                }
                 val originRect = profileOriginRect?.takeIf { it.width > 1f && it.height > 1f }
                 // Lớp nền mờ nhẹ phía sau tạo chiều sâu như màn hình chính lùi xuống khi mở app
                 Box(
@@ -1157,17 +1187,7 @@ fun LatteAppRoot(
                         .graphicsLayer {
                             val p = profileProgress.value.coerceIn(0f, 1f)
                             val inv = 1f - p
-                            if (isProfilePredictiveBack) {
-                                translationX = profileSwipeEdge * size.width * inv * 0.92f
-                                val s = 0.90f + 0.10f * p
-                                scaleX = s
-                                scaleY = s
-                                val cornerDp = (inv * 58f).coerceIn(0f, 26f).dp
-                                shape = RoundedCornerShape(cornerDp)
-                                clip = cornerDp > 0.5.dp
-                                shadowElevation = 22.dp.toPx() * p
-                                alpha = (p / 0.42f).coerceIn(0f, 1f)
-                            } else if (originRect != null && p < 0.998f) {
+                            if (originRect != null && p < 0.998f) {
                                 // Phóng to tròn từ đúng tọa độ Avatar ra tràn màn hình (giống nhấn icon app trên launcher!)
                                 shape = MorphingContainerShape(
                                     progress = p,
@@ -1206,7 +1226,7 @@ fun LatteAppRoot(
                             .fillMaxSize()
                             .graphicsLayer {
                                 val p = profileProgress.value.coerceIn(0f, 1f)
-                                if (!isProfilePredictiveBack && originRect != null && p < 0.998f) {
+                                if (originRect != null && p < 0.998f) {
                                     val innerScale = 0.86f + 0.14f * p
                                     scaleX = innerScale
                                     scaleY = innerScale
@@ -1227,14 +1247,14 @@ fun LatteAppRoot(
                         friendshipStatus = activeFriendshipStatus,
                         activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
                         isActiveTrackPlaying = activeSyncState?.isPlaying == true,
-                        onBack = { closeProfile(false) },
+                        onBack = { closeProfile() },
                         onOpenSettings = { showSettingsSheet = true },
                         onMessageUser = { targetUser ->
                             if (vm.repository.isBlocked(loggedInUser.uid, targetUser.uid)) {
                                 vm.showMessage("Bạn đã chặn ${targetUser.displayName}. Hãy bỏ chặn để nhắn tin.")
                             } else {
                                 val conv = vm.repository.startOrOpenDirectChat(targetUser)
-                                closeProfile(false)
+                                closeProfile()
                                 activeChatConvId = conv.id
                                 switchToTab(MainTab.CHAT)
                             }
@@ -1275,7 +1295,7 @@ fun LatteAppRoot(
                     )
                     }
                     // Lớp icon Avatar phóng to đồng tâm đúng từ tọa độ gốc rồi mờ dần nhường chỗ cho Trang cá nhân (zero recomposition per frame)
-                    if (!isProfilePredictiveBack && originRect != null) {
+                    if (originRect != null) {
                         val density = LocalDensity.current
                         val origW = originRect.width.coerceAtLeast(1f)
                         val origH = originRect.height.coerceAtLeast(1f)
@@ -1354,7 +1374,6 @@ fun LatteAppRoot(
                         showSettingsSheet = false
                         viewingProfileUid = null
                         retainedProfileUid = null
-                        isProfilePredictiveBack = false
                         vm.signOut(context)
                     },
                     onDismiss = { showSettingsSheet = false }

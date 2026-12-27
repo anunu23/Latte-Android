@@ -39,7 +39,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -87,7 +86,7 @@ fun ConnectScreen(
     listeningBoxes: List<ListeningBox>,
     isResolvingLink: Boolean,
     onCreateBox: (youtubeUrl: String, vibeTag: String, inviteNote: String, onCreated: (ListeningBox) -> Unit) -> Unit,
-    onEnterBox: (ListeningBox) -> Unit,
+    onEnterBox: (ListeningBox) -> Boolean,
     onLeaveBox: (ListeningBox) -> Unit,
     onSendBoxEmoji: (boxId: String, emoji: String) -> Unit,
     onSendBoxMessage: (boxId: String, text: String) -> Unit,
@@ -95,86 +94,35 @@ fun ConnectScreen(
     onStartDirectChatWithStranger: (UserProfile) -> Unit,
     bottomBarInset: Dp = 0.dp
 ) {
-    var selectedCategory by remember { mutableStateOf("Tất cả") }
     var showCreateBoxSheet by remember { mutableStateOf(false) }
     var openedBoxId by remember { mutableStateOf<String?>(null) }
 
-    val filteredBoxes = remember(listeningBoxes, selectedCategory) {
-        when (selectedCategory) {
-            "Tất cả" -> listeningBoxes
-            "Đang chờ người lạ" -> listeningBoxes.filter { it.guest == null }
-            else -> listeningBoxes.filter { it.vibeTag.equals(selectedCategory, ignoreCase = true) }
-        }
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Banner giới thiệu ngắn gọn chuẩn Material You
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Chạm vào một Ô nghe nhạc có dấu (?) bí ẩn để ghép đôi nghe nhạc đồng bộ cùng người lạ!",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-            }
-
-            // Hàng bộ lọc tâm trạng
-            LazyRow(
-                modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(MediaCatalog.vibeCategories) { category ->
-                    FilterChip(
-                        selected = selectedCategory == category,
-                        onClick = { selectedCategory = category },
-                        label = { Text(category) }
-                    )
-                }
-            }
-
-            // LƯỚI 2 CỘT DỌC CÁC Ô NGHE NHẠC (2-COLUMN VERTICAL GRID)
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .stretchOverscroll(),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = bottomBarInset + 92.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                itemsIndexed(
-                    items = filteredBoxes,
-                    key = { _, it -> it.id },
-                    contentType = { _, _ -> "listening_box" }
-                ) { _, box ->
-                    Box(modifier = Modifier.animateItem()) {
-                        ListeningBoxGridCard(
-                            box = box,
-                            currentUserUid = currentUser.uid,
-                            onClick = {
-                                onEnterBox(box)
+        // LƯỚI 2 CỘT DỌC CÁC Ô NGHE NHẠC (2-COLUMN VERTICAL GRID)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier
+                .fillMaxSize()
+                .stretchOverscroll(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 92.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(
+                items = listeningBoxes,
+                key = { _, it -> it.id },
+                contentType = { _, _ -> "listening_box" }
+            ) { _, box ->
+                Box(modifier = Modifier.animateItem()) {
+                    ListeningBoxGridCard(
+                        box = box,
+                        currentUserUid = currentUser.uid,
+                        onClick = {
+                            if (onEnterBox(box)) {
                                 openedBoxId = box.id
                             }
-                        )
-                    }
+                        }
+                    )
                 }
             }
         }

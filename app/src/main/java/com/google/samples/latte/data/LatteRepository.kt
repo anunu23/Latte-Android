@@ -1226,7 +1226,11 @@ class LatteRepository(context: Context) {
      * - Nếu chưa có người nghe cùng (guest == null) và người bấm không phải chủ phòng -> cập nhật Avatar người nghe cùng!
      * - Đồng bộ hóa thời gian phát nhạc của cả 2 người.
      */
-    fun enterListeningBox(boxId: String, user: UserProfile): ListeningBox? {
+    fun enterListeningBox(
+        boxId: String,
+        user: UserProfile,
+        autoJoinSync: Boolean = true
+    ): ListeningBox? {
         var entered: ListeningBox? = null
         var isFullForThirdUser = false
         _listeningBoxes.update { list ->
@@ -1255,19 +1259,21 @@ class LatteRepository(context: Context) {
             }
         }
         if (isFullForThirdUser) return null
-        entered?.let { box ->
-            val label = if (box.guest != null) {
-                "Ô nghe nhạc • ${box.host.displayName} & ${box.guest.displayName}"
-            } else {
-                "Ô nghe nhạc • ${box.host.displayName}"
+        if (autoJoinSync) {
+            entered?.let { box ->
+                val label = if (box.guest != null) {
+                    "Ô nghe nhạc • ${box.host.displayName} & ${box.guest.displayName}"
+                } else {
+                    "Ô nghe nhạc • ${box.host.displayName}"
+                }
+                joinSyncRoom(
+                    roomId = box.syncRoomId,
+                    roomLabel = label,
+                    user = user,
+                    initialTrack = box.track,
+                    roomType = "CONNECT_BOX"
+                )
             }
-            joinSyncRoom(
-                roomId = box.syncRoomId,
-                roomLabel = label,
-                user = user,
-                initialTrack = box.track,
-                roomType = "CONNECT_BOX"
-            )
         }
         return entered
     }

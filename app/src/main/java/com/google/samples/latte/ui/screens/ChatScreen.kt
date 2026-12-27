@@ -1,8 +1,7 @@
 package com.google.samples.latte.ui.screens
 
 import android.net.Uri
-import androidx.activity.BackEventCompat
-import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -17,8 +16,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.google.samples.latte.ui.theme.LocalMotionProfile
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.Flow
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -160,6 +157,7 @@ fun ChatScreen(
     onAddSyncedAudioFileUri: (conv: ChatConversation, uri: Uri) -> Unit,
     onAddSyncedDirectAudioUrl: (conv: ChatConversation, rawUrl: String) -> Unit,
     onJoinConversationSync: (ChatConversation, MusicTrack?) -> Unit,
+    isCoveredByOverlay: Boolean = false,
     bottomBarInset: Dp = 0.dp
 ) {
     val selectedConv = remember(conversations, activeConversationId) {
@@ -172,7 +170,6 @@ fun ChatScreen(
     var animTargetConvId by remember { mutableStateOf(selectedConv?.id) }
     val roomProgress = remember { Animatable(if (selectedConv != null) 1f else 0f, visibilityThreshold = 0.002f) }
     var retainedConv by remember { mutableStateOf(selectedConv) }
-    var isPredictiveBacking by remember { mutableStateOf(false) }
     var roomOriginBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(selectedConv?.id) {
@@ -181,7 +178,6 @@ fun ChatScreen(
             if (nextId != animTargetConvId) {
                 animTargetConvId = nextId
                 retainedConv = selectedConv
-                isPredictiveBacking = false
                 roomAnimJob?.cancel()
                 roomAnimJob = roomScope.launch {
                     if (roomProgress.value <= 0.05f) roomProgress.snapTo(0f)
@@ -190,7 +186,6 @@ fun ChatScreen(
             }
         } else if (retainedConv != null && animTargetConvId != null) {
             animTargetConvId = null
-            isPredictiveBacking = false
             roomAnimJob?.cancel()
             roomAnimJob = roomScope.launch {
                 roomProgress.animateTo(0f, motion.drillOutSpec())
@@ -199,19 +194,10 @@ fun ChatScreen(
         }
     }
 
-    // Cử chỉ vuốt quay lại tiên đoán (Android 13–15) chạy theo ngón tay ở 120Hz không giật
-    PredictiveBackHandler(enabled = selectedConv != null) { progress: Flow<BackEventCompat> ->
-        try {
-            progress.collect { backEvent ->
-                isPredictiveBacking = true
-                roomProgress.snapTo((1f - backEvent.progress * 0.65f).coerceIn(0.35f, 1f))
-            }
-            isPredictiveBacking = false
-            onSelectConversation(null)
-        } catch (_: CancellationException) {
-            isPredictiveBacking = false
-            roomProgress.animateTo(1f, motion.drillInSpec())
-        }
+    // Đồng bộ cử chỉ vuốt cạnh quay lại chạy đúng cùng 1 hiệu ứng với nút mũi tên quay lại trong phòng chat
+    BackHandler(enabled = selectedConv != null && !isCoveredByOverlay) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSelectConversation(null)
     }
 
     val latestDisplayConv = selectedConv ?: retainedConv
@@ -249,7 +235,6 @@ fun ChatScreen(
                         roomOriginBounds = origin
                         animTargetConvId = conv.id
                         retainedConv = conv
-                        isPredictiveBacking = false
                         roomAnimJob?.cancel()
                         roomAnimJob = roomScope.launch(start = CoroutineStart.UNDISPATCHED) {
                             if (roomProgress.value <= 0.05f) roomProgress.snapTo(0f)
@@ -269,29 +254,18 @@ fun ChatScreen(
                     .graphicsLayer {
                         val p = roomProgress.value.coerceIn(0f, 1f)
                         val inv = 1f - p
-                        if (isPredictiveBacking) {
-                            translationX = size.width * inv * 0.85f
-                            val dragScale = 0.93f + 0.07f * p
-                            scaleX = dragScale
-                            scaleY = dragScale
-                            val cornerDp = (inv * 56f).coerceIn(0f, 24f).dp
-                            shape = RoundedCornerShape(cornerDp)
-                            clip = cornerDp > 0.5.dp
-                            alpha = (p / 0.45f).coerceIn(0f, 1f)
+                        val startX = if (roomOriginBounds != null) size.width * 0.16f else size.width * motion.drillSlideFraction
+                        translationX = if (selectedConv == null) size.width * inv else startX * inv
+                        val s = 0.955f + 0.045f * p
+                        scaleX = s
+                        scaleY = s
+                        val cornerDp = (inv * 24f).coerceIn(0f, 20f).dp
+                        shape = RoundedCornerShape(cornerDp)
+                        clip = cornerDp > 0.5.dp
+                        alpha = if (selectedConv != null) {
+                            (0.72f + 0.28f * p).coerceIn(0f, 1f)
                         } else {
-                            val startX = if (roomOriginBounds != null) size.width * 0.16f else size.width * motion.drillSlideFraction
-                            translationX = if (selectedConv == null) size.width * inv else startX * inv
-                            val s = 0.955f + 0.045f * p
-                            scaleX = s
-                            scaleY = s
-                            val cornerDp = (inv * 24f).coerceIn(0f, 20f).dp
-                            shape = RoundedCornerShape(cornerDp)
-                            clip = cornerDp > 0.5.dp
-                            alpha = if (selectedConv != null) {
-                                (0.72f + 0.28f * p).coerceIn(0f, 1f)
-                            } else {
-                                (p / 0.55f).coerceIn(0f, 1f)
-                            }
+                            (p / 0.55f).coerceIn(0f, 1f)
                         }
                     }
                     .background(MaterialTheme.colorScheme.surface)
