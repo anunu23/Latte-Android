@@ -1035,29 +1035,47 @@ class LatteRepository(context: Context) {
                     if (c.getValue(Boolean::class.java) == true) c.key else null
                 }
 
-                _convMetaById.update { map ->
-                    map + (convId to ConversationMetaState(
-                        typingByUid = typingMap,
-                        deliveredAtByUid = deliveredMap,
-                        seenAtByUid = seenMap,
-                        nicknamesByUid = nicknamesMap,
-                        themeColorHex = themeColorHex,
-                        groupName = groupName,
-                        memberUids = memberUids,
-                        adminUid = adminUid
-                    ))
+                val nextMeta = ConversationMetaState(
+                    typingByUid = typingMap,
+                    deliveredAtByUid = deliveredMap,
+                    seenAtByUid = seenMap,
+                    nicknamesByUid = nicknamesMap,
+                    themeColorHex = themeColorHex,
+                    groupName = groupName,
+                    memberUids = memberUids,
+                    adminUid = adminUid
+                )
+                if (_convMetaById.value[convId] != nextMeta) {
+                    _convMetaById.update { map ->
+                        if (map[convId] == nextMeta) map else map + (convId to nextMeta)
+                    }
                 }
 
-                _conversations.update { list ->
-                    list.map { conv ->
-                        if (conv.id != convId) conv
-                        else conv.copy(
-                            nicknamesByUid = nicknamesMap,
-                            themeColorHex = themeColorHex,
-                            groupName = if (conv.isGroup && groupName.isNotBlank()) groupName else conv.groupName,
-                            memberUids = if (memberUids.isNotEmpty()) memberUids else conv.memberUids,
-                            adminUid = adminUid.ifBlank { conv.adminUid }
-                        )
+                // Chỉ phát lại danh sách _conversations nếu các thuộc tính hiển thị thực sự thay đổi
+                // (tránh recompose toàn bộ 4 tab khi typing/deliveredAt/seenAt cập nhật)
+                val currentConv = _conversations.value.find { it.id == convId }
+                if (currentConv != null) {
+                    val nextGroupName = if (currentConv.isGroup && groupName.isNotBlank()) groupName else currentConv.groupName
+                    val nextMembers = if (memberUids.isNotEmpty()) memberUids else currentConv.memberUids
+                    val nextAdmin = adminUid.ifBlank { currentConv.adminUid }
+                    val convDisplayChanged = currentConv.nicknamesByUid != nicknamesMap ||
+                        currentConv.themeColorHex != themeColorHex ||
+                        currentConv.groupName != nextGroupName ||
+                        currentConv.memberUids != nextMembers ||
+                        currentConv.adminUid != nextAdmin
+                    if (convDisplayChanged) {
+                        _conversations.update { list ->
+                            list.map { conv ->
+                                if (conv.id != convId) conv
+                                else conv.copy(
+                                    nicknamesByUid = nicknamesMap,
+                                    themeColorHex = themeColorHex,
+                                    groupName = if (conv.isGroup && groupName.isNotBlank()) groupName else conv.groupName,
+                                    memberUids = if (memberUids.isNotEmpty()) memberUids else conv.memberUids,
+                                    adminUid = adminUid.ifBlank { conv.adminUid }
+                                )
+                            }
+                        }
                     }
                 }
             }

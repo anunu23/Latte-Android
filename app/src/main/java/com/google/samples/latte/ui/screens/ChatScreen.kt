@@ -29,6 +29,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -74,6 +75,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -98,6 +100,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -153,7 +156,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -191,7 +196,10 @@ import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.TimeFormatters
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 
 private enum class MusicSyncSourceChoice {
     CHOOSER,
@@ -781,8 +789,9 @@ private fun ChatRoomView(
     sendingMessageIds: Set<String> = emptySet(),
     onTypingChanged: (Boolean) -> Unit = {}
 ) {
-    var inputText by remember { mutableStateOf("") }
+    var inputText by remember(conversation.id) { mutableStateOf("") }
     val haptics = LocalHapticFeedback.current
+    var showAttachMenu by remember { mutableStateOf(false) }
     var showStickerSheet by remember { mutableStateOf(false) }
     var showGifSheet by remember { mutableStateOf(false) }
     var showMusicSyncSheet by remember { mutableStateOf(false) }
@@ -888,7 +897,8 @@ private fun ChatRoomView(
 
     val listState = rememberLazyListState()
     val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeInsets = WindowInsets.ime
+    val latestMessagesSize by rememberUpdatedState(messages.size)
 
     var didInitialScroll by remember(conversation.id) { mutableStateOf(false) }
 
@@ -905,10 +915,15 @@ private fun ChatRoomView(
         }
     }
 
-    LaunchedEffect(imeBottomPx > 0) {
-        if (imeBottomPx > 0 && messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
-        }
+    // Theo dõi trạng thái bàn phím qua snapshotFlow để KHÔNG recompose toàn bộ ChatRoomView mỗi frame bàn phím trượt
+    LaunchedEffect(conversation.id, imeInsets, density) {
+        snapshotFlow { imeInsets.getBottom(density) > 0 }
+            .distinctUntilChanged()
+            .collect { isOpen ->
+                if (isOpen && latestMessagesSize > 0) {
+                    listState.scrollToItem(latestMessagesSize - 1)
+                }
+            }
     }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -1118,41 +1133,12 @@ private fun ChatRoomView(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 3.dp
         ) {
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AssistChip(
-                        onClick = {
-                            imagePicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        label = { Text("Ảnh") },
-                        leadingIcon = { Icon(Icons.Rounded.Image, null, Modifier.size(16.dp)) }
-                    )
-                    AssistChip(
-                        onClick = {
-                            videoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        },
-                        label = { Text("Video") },
-                        leadingIcon = { Icon(Icons.Rounded.Videocam, null, Modifier.size(16.dp)) }
-                    )
-                    AssistChip(
-                        onClick = { showStickerSheet = true },
-                        label = { Text("Sticker") },
-                        leadingIcon = { Icon(Icons.Rounded.EmojiEmotions, null, Modifier.size(16.dp)) }
-                    )
-                    AssistChip(
-                        onClick = { showGifSheet = true },
-                        label = { Text("GIF") },
-                        leadingIcon = { Icon(Icons.Rounded.GifBox, null, Modifier.size(16.dp)) }
-                    )
-                }
-
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 AnimatedVisibility(
                     visible = replyTargetMsg != null,
                     enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
@@ -1168,9 +1154,7 @@ private fun ChatRoomView(
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1189,7 +1173,7 @@ private fun ChatRoomView(
                                 if (!target.isRecalled && target.mediaUrl.isNotBlank() &&
                                     (target.type == MessageType.IMAGE || target.type == MessageType.GIF || target.type == MessageType.STICKER)
                                 ) {
-                                    val previewMedia = rememberResolvedMediaState(target.mediaUrl)
+                                    val previewMedia = rememberResolvedMediaState(target.mediaUrl, maxSizePx = 128)
                                     if (previewMedia.model != null) {
                                         AsyncImage(
                                             model = previewMedia.model,
@@ -1242,12 +1226,111 @@ private fun ChatRoomView(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    // Nút dấu cộng gom Ảnh, Video, Sticker, GIF đặt gọn bên trái khung chat
+                    Box {
+                        val plusRotation by animateFloatAsState(
+                            targetValue = if (showAttachMenu) 45f else 0f,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "attach_plus_rotation"
+                        )
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showAttachMenu = !showAttachMenu
+                            },
+                            colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (showAttachMenu) chatAccent else chatAccent.copy(alpha = 0.14f),
+                                contentColor = if (showAttachMenu) chatOnAccent else chatAccent
+                            ),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Đính kèm Ảnh, Video, Sticker, GIF",
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer { rotationZ = plusRotation }
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false },
+                            offset = DpOffset(0.dp, (-6).dp),
+                            shape = RoundedCornerShape(22.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 6.dp,
+                            shadowElevation = 8.dp
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Ảnh", fontWeight = FontWeight.Medium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Image,
+                                        contentDescription = null,
+                                        tint = chatAccent
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    imagePicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Video", fontWeight = FontWeight.Medium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Videocam,
+                                        contentDescription = null,
+                                        tint = chatAccent
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    videoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sticker", fontWeight = FontWeight.Medium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EmojiEmotions,
+                                        contentDescription = null,
+                                        tint = chatAccent
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    showStickerSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("GIF", fontWeight = FontWeight.Medium) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GifBox,
+                                        contentDescription = null,
+                                        tint = chatAccent
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    showGifSheet = true
+                                }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
                     KeyboardAwareChatInput(
                         value = inputText,
                         onValueChange = { inputText = it },
@@ -1966,7 +2049,7 @@ private fun ChatMessageBubble(
                                 originalMsg.mediaUrl.isNotBlank() &&
                                 (originalMsg.type == MessageType.IMAGE || originalMsg.type == MessageType.GIF || originalMsg.type == MessageType.STICKER)
                             ) {
-                                val quoteThumb = rememberResolvedMediaState(originalMsg.mediaUrl)
+                                val quoteThumb = rememberResolvedMediaState(originalMsg.mediaUrl, maxSizePx = 128)
                                 if (quoteThumb.model != null) {
                                     AsyncImage(
                                         model = quoteThumb.model,
@@ -2015,7 +2098,7 @@ private fun ChatMessageBubble(
                 when (message.type) {
                     MessageType.STICKER -> {
                         if (message.mediaUrl.isNotBlank()) {
-                            val stickerMedia = rememberResolvedMediaState(message.mediaUrl)
+                            val stickerMedia = rememberResolvedMediaState(message.mediaUrl, maxSizePx = 420)
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -2082,7 +2165,7 @@ private fun ChatMessageBubble(
                                     onLongClick = onLongPress
                                 )
                         ) {
-                            val imgMedia = rememberResolvedMediaState(message.mediaUrl)
+                            val imgMedia = rememberResolvedMediaState(message.mediaUrl, maxSizePx = 720)
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -2635,26 +2718,36 @@ private fun KeyboardAwareChatInput(
     onMediaReceived: (uri: Uri, mimeHint: String?, releasePermission: () -> Unit) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val latestOnValueChange = androidx.compose.runtime.rememberUpdatedState(onValueChange)
-    val latestOnMediaReceived = androidx.compose.runtime.rememberUpdatedState(onMediaReceived)
-    val latestValue = androidx.compose.runtime.rememberUpdatedState(value)
+    val latestOnValueChange = rememberUpdatedState(onValueChange)
+    val latestOnMediaReceived = rememberUpdatedState(onMediaReceived)
+    val latestValue = rememberUpdatedState(value)
+    val receiveScope = rememberCoroutineScope()
+    val latestReceiveScope = rememberUpdatedState(receiveScope)
+    val density = LocalDensity.current
 
     var isFocused by remember { mutableStateOf(false) }
     var editTextRef by remember { mutableStateOf<EditText?>(null) }
     val syncingFromCompose = remember { booleanArrayOf(false) }
+    // Ghi nhớ chuỗi mới nhất do chính EditText phát ra để tránh setText() đè lên IME composing span (Telex tiếng Việt)
+    val lastEmittedText = remember { arrayOf(value) }
 
     val textColorArgb = MaterialTheme.colorScheme.onSurface.toArgb()
     val borderColor = if (isFocused) focusAccent else MaterialTheme.colorScheme.outline
     val borderWidth = if (isFocused) 1.5.dp else 1.dp
+    val padHPx = remember(density) { with(density) { 16.dp.roundToPx() } }
+    val padVPx = remember(density) { with(density) { 12.dp.roundToPx() } }
+    val minHeightPx = remember(density) { with(density) { 48.dp.roundToPx() } }
 
     LaunchedEffect(focusRequestTick) {
         if (focusRequestTick > 0) {
             val et = editTextRef ?: return@LaunchedEffect
-            et.requestFocus()
-            try {
-                val imm = et.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
-            } catch (_: Exception) {
+            et.post {
+                et.requestFocus()
+                try {
+                    val imm = et.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -2663,13 +2756,11 @@ private fun KeyboardAwareChatInput(
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(borderWidth, borderColor),
-        modifier = modifier
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         Box(
             contentAlignment = Alignment.CenterStart,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+            modifier = Modifier.fillMaxWidth()
         ) {
             if (value.isEmpty()) {
                 Text(
@@ -2677,7 +2768,8 @@ private fun KeyboardAwareChatInput(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
             }
             AndroidView(
@@ -2686,62 +2778,22 @@ private fun KeyboardAwareChatInput(
                     var lastHandledUri: Uri? = null
                     var lastHandledAtMs = 0L
 
-                    fun dispatchMedia(uri: Uri, mime: String?, releaseFn: () -> Unit) {
-                        val now = System.currentTimeMillis()
-                        if (uri == lastHandledUri && now - lastHandledAtMs < 600L) {
-                            releaseFn()
-                            return
-                        }
-                        lastHandledUri = uri
-                        lastHandledAtMs = now
-                        latestOnMediaReceived.value(uri, mime, releaseFn)
-                    }
-
                     val editText = object : EditText(ctx) {
                         override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
                             val ic = super.onCreateInputConnection(outAttrs) ?: return null
                             EditorInfoCompat.setContentMimeTypes(outAttrs, KEYBOARD_MEDIA_MIME_TYPES)
-                            val commitListener = InputConnectionCompat.OnCommitContentListener { info, flags, _ ->
-                                var granted = false
-                                if ((flags and InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
-                                    try {
-                                        info.requestPermission()
-                                        granted = true
-                                    } catch (_: Exception) {
-                                        return@OnCommitContentListener false
-                                    }
-                                }
-                                val mime = if (info.description.mimeTypeCount > 0) {
-                                    info.description.getMimeType(0)
-                                } else {
-                                    null
-                                }
-                                val uri = info.contentUri
-                                val releaseBlock: () -> Unit = {
-                                    if (granted) {
-                                        try {
-                                            info.releasePermission()
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                }
-                                // Đảm bảo nếu bàn phím thu hồi quyền quá nhanh vẫn chép được an toàn ngay
-                                try {
-                                    dispatchMedia(uri, mime, releaseBlock)
-                                } catch (_: Exception) {
-                                    releaseBlock()
-                                    return@OnCommitContentListener false
-                                }
-                                true
-                            }
-                            @Suppress("DEPRECATION")
-                            return InputConnectionCompat.createWrapper(ic, outAttrs, commitListener)
+                            // Chỉ dùng 1 lớp wrapper chuẩn gắn trực tiếp vào ViewCompat.setOnReceiveContentListener
+                            return InputConnectionCompat.createWrapper(this, ic, outAttrs)
                         }
                     }.apply {
                         background = null
-                        setPadding(0, 0, 0, 0)
-                        minHeight = 0
+                        // Đặt padding & minHeight trực tiếp trên EditText để toàn bộ viên thuốc đều bắt chạm & mở bàn phím ngay
+                        setPadding(padHPx, padVPx, padHPx, padVPx)
+                        minHeight = minHeightPx
                         maxLines = 4
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        isClickable = true
                         isVerticalScrollBarEnabled = true
                         gravity = Gravity.CENTER_VERTICAL or Gravity.START
                         inputType = InputType.TYPE_CLASS_TEXT or
@@ -2763,14 +2815,15 @@ private fun KeyboardAwareChatInput(
                             override fun afterTextChanged(s: Editable?) {
                                 if (!syncingFromCompose[0]) {
                                     val next = s?.toString().orEmpty()
-                                    if (next != latestValue.value) {
+                                    if (next != lastEmittedText[0]) {
+                                        lastEmittedText[0] = next
                                         latestOnValueChange.value(next)
                                     }
                                 }
                             }
                         })
 
-                        // Hỗ trợ dán GIF / Sticker / ảnh từ Clipboard (Samsung, Gboard, Chrome) và kéo thả
+                        // Hợp nhất nhận GIF / Sticker / Emoji Kitchen từ Gboard, Samsung, OPPO & dán Clipboard trên luồng nền IO
                         ViewCompat.setOnReceiveContentListener(this, KEYBOARD_MEDIA_MIME_TYPES) { _, payload ->
                             val clip = payload.clip
                             var foundUri: Uri? = null
@@ -2792,17 +2845,40 @@ private fun KeyboardAwareChatInput(
                                 }
                             }
                             if (foundUri != null) {
-                                // Copy ngay thành tệp tạm trên bộ nhớ đệm để tránh mất quyền sau khi return
-                                val captured = SharedMediaCloudSync.captureUriToTempFile(ctx, foundUri, foundMime)
-                                captured.onSuccess { media ->
-                                    dispatchMedia(Uri.fromFile(media.tempFile), media.mimeType) {
-                                        try {
-                                            media.tempFile.delete()
-                                        } catch (_: Exception) {
+                                val now = System.currentTimeMillis()
+                                if (foundUri != lastHandledUri || now - lastHandledAtMs >= 600L) {
+                                    lastHandledUri = foundUri
+                                    lastHandledAtMs = now
+                                    val uriCopy = foundUri
+                                    val mimeCopy = foundMime
+                                    // Giữ tham chiếu payload trong lúc đọc ở Dispatchers.IO để không mất quyền đọc tạm của bàn phím
+                                    val keptPayload = payload
+                                    val appCtx = ctx.applicationContext
+                                    latestReceiveScope.value.launch(Dispatchers.IO) {
+                                        val captured = SharedMediaCloudSync.captureUriToTempFile(appCtx, uriCopy, mimeCopy)
+                                        // Tham chiếu tường minh đảm bảo keptPayload không bị GC trước khi đọc xong
+                                        @Suppress("UNUSED_VARIABLE")
+                                        val holdRef = keptPayload
+                                        withContext(Dispatchers.Main) {
+                                            captured.onSuccess { media ->
+                                                latestOnMediaReceived.value(
+                                                    Uri.fromFile(media.tempFile),
+                                                    media.mimeType
+                                                ) {
+                                                    try {
+                                                        media.tempFile.delete()
+                                                    } catch (_: Exception) {
+                                                    }
+                                                }
+                                            }.onFailure { err ->
+                                                Toast.makeText(
+                                                    appCtx,
+                                                    err.message ?: "Không nhận được GIF/Sticker.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
                                         }
                                     }
-                                }.onFailure {
-                                    dispatchMedia(foundUri, foundMime) {}
                                 }
                                 null
                             } else {
@@ -2815,13 +2891,19 @@ private fun KeyboardAwareChatInput(
                     editText
                 },
                 update = { et ->
-                    et.setTextColor(textColorArgb)
-                    val cur = et.text?.toString().orEmpty()
-                    if (cur != value) {
-                        syncingFromCompose[0] = true
-                        et.setText(value)
-                        et.setSelection(value.length)
-                        syncingFromCompose[0] = false
+                    if (et.currentTextColor != textColorArgb) {
+                        et.setTextColor(textColorArgb)
+                    }
+                    // Chỉ ghi đè ngược khi giá trị thay đổi từ bên ngoài (vd: bấm Gửi xoá về rỗng hoặc đổi hội thoại)
+                    if (value != lastEmittedText[0]) {
+                        val cur = et.text?.toString().orEmpty()
+                        lastEmittedText[0] = value
+                        if (cur != value) {
+                            syncingFromCompose[0] = true
+                            et.setText(value)
+                            et.setSelection(value.length)
+                            syncingFromCompose[0] = false
+                        }
                     }
                 }
             )

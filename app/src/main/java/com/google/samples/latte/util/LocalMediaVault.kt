@@ -15,10 +15,13 @@ import coil.fetch.DrawableResult
 import coil.fetch.FetchResult
 import coil.fetch.Fetcher
 import coil.request.Options
+import coil.size.Dimension
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -98,23 +101,34 @@ object LocalMediaVault {
         return dir
     }
 
-    @Synchronized
+    @Volatile
+    private var cachedMasterKey: SecretKey? = null
+
     private fun getOrCreateMasterKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-        gen.init(spec)
-        return gen.generateKey()
+        cachedMasterKey?.let { return it }
+        synchronized(this) {
+            cachedMasterKey?.let { return it }
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) {
+                cachedMasterKey = existing
+                return existing
+            }
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+            gen.init(spec)
+            val created = gen.generateKey()
+            cachedMasterKey = created
+            return created
+        }
     }
 
     private fun encryptBytes(plain: ByteArray): ByteArray {
@@ -344,11 +358,25 @@ class VaultMediaFetcher(
 
     override suspend fun fetch(): FetchResult? {
         val (bytes, ext) = LocalMediaVault.readDecryptedFromVaultUri(appContext, vaultUri) ?: return null
+        val reqW = (options.size.width as? Dimension.Pixels)?.px ?: 0
+        val reqH = (options.size.height as? Dimension.Pixels)?.px ?: 0
+        val reqMax = max(reqW, reqH)
+        var isSampled = false
+
         val isAnimatedCandidate = ext == "gif" || ext == "webp"
         if (isAnimatedCandidate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val drawable = try {
                 val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-                ImageDecoder.decodeDrawable(source) { decoder, _, _ ->
+                ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                    val largest = max(info.size.width, info.size.height)
+                    if (reqMax > 0 && largest > reqMax && largest > 0) {
+                        val s = reqMax.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            (info.size.width * s).roundToInt().coerceAtLeast(1),
+                            (info.size.height * s).roundToInt().coerceAtLeast(1)
+                        )
+                        isSampled = true
+                    }
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
             } catch (_: Exception) {
@@ -361,15 +389,35 @@ class VaultMediaFetcher(
                 }
                 return DrawableResult(
                     drawable = drawable,
-                    isSampled = false,
+                    isSampled = isSampled,
                     dataSource = DataSource.DISK
                 )
             }
         }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+
+        // Giải mã xuống mẫu theo kích thước preview khi hiển thị thumbnail nhỏ để giảm RAM/CPU
+        val bitmap = if (reqMax > 0) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val largest = max(bounds.outWidth, bounds.outHeight)
+            var inSample = 1
+            while (largest / inSample > reqMax * 2) {
+                inSample *= 2
+            }
+            if (inSample > 1) isSampled = true
+            BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = inSample }
+            )
+        } else {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } ?: return null
+
         return DrawableResult(
             drawable = BitmapDrawable(options.context.resources, bitmap),
-            isSampled = false,
+            isSampled = isSampled,
             dataSource = DataSource.DISK
         )
     }
