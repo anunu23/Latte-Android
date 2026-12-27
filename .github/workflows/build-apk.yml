@@ -25,7 +25,45 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Decode Firebase Config & Release Keystore
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          LATTE_KEYSTORE_BASE64: ${{ secrets.LATTE_KEYSTORE_BASE64 }}
+          LATTE_STORE_PASSWORD: ${{ secrets.LATTE_STORE_PASSWORD }}
+          LATTE_KEY_ALIAS: ${{ secrets.LATTE_KEY_ALIAS }}
+        run: |
+          if [ -f "settings.gradle.kts" ]; then
+            APP_DIR="app"
+          elif [ -f "Latte-Android/settings.gradle.kts" ]; then
+            APP_DIR="Latte-Android/app"
+          else
+            echo "Could not locate settings.gradle.kts" && exit 1
+          fi
+
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > "$APP_DIR/google-services.json"
+            echo "Decoded google-services.json -> $APP_DIR/google-services.json"
+          elif [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "::error::Missing secret GOOGLE_SERVICES_JSON_BASE64"
+            exit 1
+          fi
+
+          if [ -n "$LATTE_KEYSTORE_BASE64" ]; then
+            printf '%s' "$LATTE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/latte-release.jks"
+            keytool -list -keystore "$RUNNER_TEMP/latte-release.jks" -alias "$LATTE_KEY_ALIAS" -storepass:env LATTE_STORE_PASSWORD > /dev/null
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/latte-release.jks" >> "$GITHUB_ENV"
+            echo "Decoded and verified release keystore"
+          elif [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "::error::Missing secret LATTE_KEYSTORE_BASE64"
+            exit 1
+          fi
+
       - name: Build Fast Release APK (Non-Debuggable, No Minify)
+        env:
+          LATTE_STORE_PASSWORD: ${{ secrets.LATTE_STORE_PASSWORD }}
+          LATTE_KEY_ALIAS: ${{ secrets.LATTE_KEY_ALIAS }}
+          LATTE_KEY_PASSWORD: ${{ secrets.LATTE_KEY_PASSWORD }}
         run: |
           if [ -f "settings.gradle.kts" ]; then
             gradle assembleRelease --stacktrace

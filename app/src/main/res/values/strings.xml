@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">Latte</string>
     <!-- Thay bang Web Client ID tu Firebase Console -> Authentication -> Google Sign-In -->
-    <string name="google_web_client_id">YOUR_WEB_CLIENT_ID.apps.googleusercontent.com</string>
+    <string name="google_web_client_id">622017355666-p4fpgrlpfpfv5bon57ovla4147dn442d.apps.googleusercontent.com</string>
 </resources>
