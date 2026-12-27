@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -90,6 +91,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -117,6 +119,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -145,6 +148,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import com.google.samples.latte.ui.theme.GoogleWindowTransitions
 import com.google.samples.latte.ui.theme.LatteTheme
 import com.google.samples.latte.util.DisplayRefreshRateManager
+import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.TimeFormatters
 import com.google.samples.latte.viewmodel.MainViewModel
 
@@ -487,6 +491,11 @@ fun LatteAppRoot(
             LaunchedEffect(loggedInUser.uid) {
                 vm.ensureInitialFriends(loggedInUser)
             }
+            val myFriends = remember(loggedInUser.uid, allUsers, friendshipsByUser, blockedByUser) {
+                vm.repository.getFriendsOf(loggedInUser.uid)
+                    .distinctBy { it.uid }
+                    .sortedBy { SearchUtils.normalizeForSearch(it.displayName) }
+            }
             val inDetailChatRoom = currentTab == MainTab.CHAT && activeChatConv != null
             val totalUnreadChats = remember(conversations) { conversations.sumOf { it.unreadCount } }
             val totalUnreadNotifications = remember(notifications) { notifications.count { !it.isRead } }
@@ -656,12 +665,31 @@ fun LatteAppRoot(
                     )
                 },
                 topBar = {
+                    val topColorScheme = MaterialTheme.colorScheme
+                    val topIsDark = topColorScheme.surface.luminance() < 0.5f
+                    val activeDetailTheme = if (inDetailChatRoom && activeChatConv != null) {
+                        val h = convMetaById[activeChatConv.id]?.themeColorHex ?: activeChatConv.themeColorHex
+                        remember(h, topIsDark, topColorScheme) {
+                            ChatThemePalette.resolveTheme(
+                                hex = h,
+                                isDark = topIsDark,
+                                defaultAccent = topColorScheme.primary,
+                                defaultOnAccent = topColorScheme.onPrimary,
+                                defaultSurface = topColorScheme.surface,
+                                defaultSurfaceLow = topColorScheme.surfaceContainerLow,
+                                defaultSurfaceHigh = topColorScheme.surfaceContainerHigh,
+                                defaultPrimaryContainer = topColorScheme.primaryContainer
+                            )
+                        }
+                    } else null
+                    val animatedTopBarColor by animateColorAsState(
+                        targetValue = activeDetailTheme?.topBarColor ?: topColorScheme.surface,
+                        animationSpec = tween(durationMillis = 240),
+                        label = "chat_topbar_theme_color"
+                    )
                     Surface(
-                        color = if (inDetailChatRoom)
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        else
-                            MaterialTheme.colorScheme.surface,
-                        tonalElevation = if (inDetailChatRoom) 2.dp else 0.dp
+                        color = animatedTopBarColor,
+                        tonalElevation = if (inDetailChatRoom && activeDetailTheme?.isDefault == true) 2.dp else 0.dp
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             AnimatedContent(
@@ -763,6 +791,14 @@ fun LatteAppRoot(
                                         FilledTonalButton(
                                             onClick = { openChatMusicSheetTrigger = true },
                                             shape = RoundedCornerShape(50),
+                                            colors = if (activeDetailTheme != null && !activeDetailTheme.isDefault) {
+                                                ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = detailAccent.copy(alpha = if (topIsDark) 0.26f else 0.16f),
+                                                    contentColor = detailAccent
+                                                )
+                                            } else {
+                                                ButtonDefaults.filledTonalButtonColors()
+                                            },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
                                             Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -953,6 +989,7 @@ fun LatteAppRoot(
                             ChatScreen(
                                 currentUser = loggedInUser,
                                 allUsers = allUsers,
+                                friendUsers = myFriends,
                                 conversations = conversations,
                                 messagesByConv = messagesByConv,
                                 syncRooms = syncRooms,
@@ -1506,6 +1543,7 @@ fun LatteAppRoot(
                     meta = convMetaById[activeChatConv.id],
                     currentUser = loggedInUser,
                     allUsers = allUsers,
+                    friendUsers = myFriends,
                     serverClockOffsetMs = serverOffsetMs,
                     onOpenProfile = { target -> openProfile(target, null) },
                     onRenameGroup = { newName -> vm.renameGroup(activeChatConv.id, newName) },

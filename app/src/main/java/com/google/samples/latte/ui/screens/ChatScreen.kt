@@ -168,6 +168,7 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -211,6 +212,7 @@ private enum class MusicSyncSourceChoice {
 fun ChatScreen(
     currentUser: UserProfile,
     allUsers: List<UserProfile> = emptyList(),
+    friendUsers: List<UserProfile> = emptyList(),
     conversations: List<ChatConversation>,
     messagesByConv: Map<String, List<ChatMessage>>,
     syncRooms: Map<String, SyncPlaybackState>,
@@ -326,7 +328,7 @@ fun ChatScreen(
         ) {
             ConversationListView(
                 currentUser = currentUser,
-                allUsers = allUsers,
+                friendUsers = friendUsers,
                 conversations = conversations,
                 messagesByConv = messagesByConv,
                 convMetaById = convMetaById,
@@ -355,6 +357,21 @@ fun ChatScreen(
         }
 
         if (isRoomVisible && latestDisplayConv != null) {
+            val containerColorScheme = MaterialTheme.colorScheme
+            val containerIsDark = containerColorScheme.surface.luminance() < 0.5f
+            val containerThemeHex = convMetaById[latestDisplayConv.id]?.themeColorHex ?: latestDisplayConv.themeColorHex
+            val containerTheme = remember(containerThemeHex, containerIsDark, containerColorScheme) {
+                ChatThemePalette.resolveTheme(
+                    hex = containerThemeHex,
+                    isDark = containerIsDark,
+                    defaultAccent = containerColorScheme.primary,
+                    defaultOnAccent = containerColorScheme.onPrimary,
+                    defaultSurface = containerColorScheme.surface,
+                    defaultSurfaceLow = containerColorScheme.surfaceContainerLow,
+                    defaultSurfaceHigh = containerColorScheme.surfaceContainerHigh,
+                    defaultPrimaryContainer = containerColorScheme.primaryContainer
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -376,7 +393,7 @@ fun ChatScreen(
                             (p / 0.55f).coerceIn(0f, 1f)
                         }
                     }
-                    .background(MaterialTheme.colorScheme.surface)
+                    .chatThemeBackdrop(containerTheme)
             ) {
                 ChatRoomView(
                     currentUser = currentUser,
@@ -429,7 +446,7 @@ fun ChatScreen(
 @Composable
 private fun ConversationListView(
     currentUser: UserProfile = UserProfile(),
-    allUsers: List<UserProfile> = emptyList(),
+    friendUsers: List<UserProfile> = emptyList(),
     conversations: List<ChatConversation>,
     messagesByConv: Map<String, List<ChatMessage>>,
     convMetaById: Map<String, ConversationMetaState> = emptyMap(),
@@ -496,7 +513,7 @@ private fun ConversationListView(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Tìm hội thoại hoặc tin nhắn...") },
+                placeholder = { Text("Tìm hội thoại, tin nhắn...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
@@ -592,7 +609,8 @@ private fun ConversationListView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val convMeta = convMetaById[conv.id]
-                        val convAccent = ChatThemePalette.accentColor(convMeta?.themeColorHex ?: conv.themeColorHex, MaterialTheme.colorScheme.primary)
+                        val convThemeHex = convMeta?.themeColorHex ?: conv.themeColorHex
+                        val convAccent = ChatThemePalette.accentColor(convThemeHex, MaterialTheme.colorScheme.primary)
                         val convTitle = conv.displayTitle(convMeta)
                         if (conv.isGroup) {
                             Surface(
@@ -741,7 +759,7 @@ private fun ConversationListView(
     if (showCreateGroupSheet) {
         CreateGroupModalSheet(
             currentUser = currentUser,
-            allUsers = allUsers,
+            friendUsers = friendUsers,
             onCreateGroup = onCreateGroup,
             onDismiss = { showCreateGroupSheet = false }
         )
@@ -848,8 +866,22 @@ private fun ChatRoomView(
         }
     }
     val chatThemeHex = convMeta?.themeColorHex ?: conversation.themeColorHex
-    val chatAccent = ChatThemePalette.accentColor(chatThemeHex, MaterialTheme.colorScheme.primary)
-    val chatOnAccent = ChatThemePalette.onAccentColor(chatAccent)
+    val colorScheme = MaterialTheme.colorScheme
+    val isDarkTheme = colorScheme.surface.luminance() < 0.5f
+    val roomTheme = remember(chatThemeHex, isDarkTheme, colorScheme) {
+        ChatThemePalette.resolveTheme(
+            hex = chatThemeHex,
+            isDark = isDarkTheme,
+            defaultAccent = colorScheme.primary,
+            defaultOnAccent = colorScheme.onPrimary,
+            defaultSurface = colorScheme.surface,
+            defaultSurfaceLow = colorScheme.surfaceContainerLow,
+            defaultSurfaceHigh = colorScheme.surfaceContainerHigh,
+            defaultPrimaryContainer = colorScheme.primaryContainer
+        )
+    }
+    val chatAccent = roomTheme.accent
+    val chatOnAccent = roomTheme.onAccent
     val typingOthersUids = convMeta?.typingByUid?.filter { (u, v) -> v && u != currentUser.uid }?.keys.orEmpty()
     val isPartnerTyping = typingOthersUids.isNotEmpty()
     val typingLabelText = when {
@@ -947,7 +979,7 @@ private fun ChatRoomView(
         if (roomSyncState?.sessionActive == true && roomSyncState.currentTrack != null && !isPlayerAlreadyShowingRoom) {
             Surface(
                 onClick = { onConnectSyncBar(null) },
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                color = if (roomTheme.isDefault) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else roomTheme.musicCardColor,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1020,6 +1052,7 @@ private fun ChatRoomView(
                     senderEffectiveName = senderEffectiveName,
                     chatAccent = chatAccent,
                     chatOnAccent = chatOnAccent,
+                    themeSpec = roomTheme,
                     groupSeenCount = groupSeenCount,
                     convMeta = convMeta,
                     conversation = conversation,
@@ -1123,6 +1156,7 @@ private fun ChatRoomView(
                         labelText = typingLabelText,
                         isGroup = conversation.isGroup,
                         accentColor = chatAccent,
+                        bubbleColor = roomTheme.incomingBubbleColor,
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -1130,8 +1164,8 @@ private fun ChatRoomView(
         }
 
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 3.dp
+            color = roomTheme.inputBarColor,
+            tonalElevation = if (roomTheme.isDefault) 3.dp else 0.dp
         ) {
             Column(
                 modifier = Modifier
@@ -1153,7 +1187,7 @@ private fun ChatRoomView(
                         val targetPreview = formatChatReplySnippet(target)
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = roomTheme.quoteBubbleColor,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1237,20 +1271,27 @@ private fun ChatRoomView(
                             animationSpec = tween(durationMillis = 180),
                             label = "attach_plus_rotation"
                         )
-                        FilledTonalIconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showAttachMenu = !showAttachMenu
-                            },
-                            colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (showAttachMenu) chatAccent else chatAccent.copy(alpha = 0.14f),
-                                contentColor = if (showAttachMenu) chatOnAccent else chatAccent
-                            ),
-                            modifier = Modifier.size(48.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (showAttachMenu) {
+                                        Modifier.background(roomTheme.bubbleBrush)
+                                    } else {
+                                        Modifier.background(chatAccent.copy(alpha = if (isDarkTheme) 0.24f else 0.15f))
+                                    }
+                                )
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showAttachMenu = !showAttachMenu
+                                }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Đính kèm Ảnh, Video, Sticker, GIF",
+                                tint = if (showAttachMenu) chatOnAccent else chatAccent,
                                 modifier = Modifier
                                     .size(24.dp)
                                     .graphicsLayer { rotationZ = plusRotation }
@@ -1339,6 +1380,7 @@ private fun ChatRoomView(
                             else "Trả lời ${conversation.effectiveNameFor(it.sender.uid, it.sender.displayName, convMeta)}..."
                         } ?: "Nhắn tin hoặc dán GIF/Sticker từ bàn phím...",
                         focusAccent = chatAccent,
+                        fieldBackgroundColor = roomTheme.inputFieldColor,
                         focusRequestTick = focusRequestTick,
                         onMediaReceived = { uri, mimeHint, releasePerm ->
                             val currentReply = replyTargetMsg
@@ -1348,23 +1390,36 @@ private fun ChatRoomView(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    FilledTonalIconButton(
-                        enabled = inputText.isNotBlank(),
-                        colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (inputText.isNotBlank()) chatAccent else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = if (inputText.isNotBlank()) chatOnAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        onClick = {
-                            val textToSend = inputText.trim()
-                            val currentReply = replyTargetMsg
-                            onTypingChanged(false)
-                            inputText = ""
-                            replyTargetMsg = null
-                            onSendMessage(MessageType.TEXT, textToSend, "", "", "", null, currentReply)
-                        },
-                        modifier = Modifier.size(48.dp)
+                    val canSend = inputText.isNotBlank()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .then(
+                                if (canSend) {
+                                    Modifier.background(roomTheme.bubbleBrush)
+                                } else {
+                                    Modifier.background(
+                                        if (roomTheme.isDefault) MaterialTheme.colorScheme.surfaceContainerHighest
+                                        else roomTheme.quoteBubbleColor
+                                    )
+                                }
+                            )
+                            .clickable(enabled = canSend) {
+                                val textToSend = inputText.trim()
+                                val currentReply = replyTargetMsg
+                                onTypingChanged(false)
+                                inputText = ""
+                                replyTargetMsg = null
+                                onSendMessage(MessageType.TEXT, textToSend, "", "", "", null, currentReply)
+                            }
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Gửi")
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Gửi",
+                            tint = if (canSend) chatOnAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -1794,6 +1849,7 @@ private fun ChatMessageBubble(
     senderEffectiveName: String = "",
     chatAccent: Color = MaterialTheme.colorScheme.primary,
     chatOnAccent: Color = MaterialTheme.colorScheme.onPrimary,
+    themeSpec: ChatThemeSpec? = null,
     groupSeenCount: Int = 0,
     convMeta: ConversationMetaState? = null,
     conversation: ChatConversation? = null,
@@ -1851,17 +1907,36 @@ private fun ChatMessageBubble(
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 22.dp)
     }
 
-    // Thông báo hệ thống căn giữa, không bong bóng nền, không vuốt trả lời
+    // Thông báo hệ thống căn giữa (thêm viên thuốc mờ nhẹ khi đổi nền gradient để luôn dễ đọc)
     if (message.type == MessageType.SYSTEM) {
-        Text(
-            text = message.text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-            textAlign = TextAlign.Center,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 4.dp)
-        )
+        ) {
+            if (themeSpec != null && !themeSpec.isDefault) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = themeSpec.systemChipColor
+                ) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
         return
     }
 
@@ -1969,7 +2044,7 @@ private fun ChatMessageBubble(
             if (message.isRecalled) {
                 Surface(
                     shape = bubbleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                    color = themeSpec?.quoteBubbleColor ?: MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
                     modifier = Modifier.widthIn(max = 285.dp)
                 ) {
                     Text(
@@ -2036,7 +2111,7 @@ private fun ChatMessageBubble(
                     }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.68f),
+                        color = themeSpec?.quoteBubbleColor ?: MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.68f),
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onReplyQuoteClick(replyId) }
@@ -2311,7 +2386,7 @@ private fun ChatMessageBubble(
                                 if (isPendingInvite && track != null) {
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        color = themeSpec?.musicCardColor ?: MaterialTheme.colorScheme.surfaceContainerHigh,
                                         modifier = Modifier.widthIn(max = 270.dp)
                                     ) {
                                         Row(
@@ -2376,7 +2451,7 @@ private fun ChatMessageBubble(
                         } else {
                             Surface(
                                 shape = RoundedCornerShape(22.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = if (themeSpec != null && !themeSpec.isDefault) themeSpec.musicCardColor else MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier
                                     .widthIn(max = 300.dp)
                                     .clip(RoundedCornerShape(22.dp))
@@ -2398,7 +2473,7 @@ private fun ChatMessageBubble(
                                         Text(
                                             text = track?.title ?: message.text,
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            color = if (themeSpec != null && !themeSpec.isDefault) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimaryContainer,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -2409,13 +2484,23 @@ private fun ChatMessageBubble(
                     }
 
                     MessageType.TEXT -> {
-                        Surface(
-                            shape = bubbleShape,
-                            color = if (isMe) chatAccent else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier
+                        val textBubbleModifier = if (isMe) {
+                            Modifier
                                 .widthIn(max = 285.dp)
+                                .clip(bubbleShape)
+                                .then(
+                                    if (themeSpec != null) Modifier.background(themeSpec.bubbleBrush)
+                                    else Modifier.background(chatAccent)
+                                )
                                 .combinedClickable(onClick = {}, onLongClick = onLongPress)
-                        ) {
+                        } else {
+                            Modifier
+                                .widthIn(max = 285.dp)
+                                .clip(bubbleShape)
+                                .background(themeSpec?.incomingBubbleColor ?: MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                        }
+                        Box(modifier = textBubbleModifier) {
                             Text(
                                 text = message.text,
                                 style = MaterialTheme.typography.bodyLarge,
@@ -2630,6 +2715,7 @@ private fun TypingIndicatorBubble(
     labelText: String = "Đang nhập...",
     isGroup: Boolean = false,
     accentColor: Color = MaterialTheme.colorScheme.primary,
+    bubbleColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "typing_dots")
@@ -2668,7 +2754,7 @@ private fun TypingIndicatorBubble(
         Spacer(modifier = Modifier.width(8.dp))
         Surface(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
+            color = bubbleColor
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -2714,6 +2800,7 @@ private fun KeyboardAwareChatInput(
     onValueChange: (String) -> Unit,
     placeholder: String,
     focusAccent: Color = MaterialTheme.colorScheme.primary,
+    fieldBackgroundColor: Color = MaterialTheme.colorScheme.surface,
     focusRequestTick: Int,
     onMediaReceived: (uri: Uri, mimeHint: String?, releasePermission: () -> Unit) -> Unit,
     modifier: Modifier = Modifier
@@ -2754,7 +2841,7 @@ private fun KeyboardAwareChatInput(
 
     Surface(
         shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = fieldBackgroundColor,
         border = BorderStroke(borderWidth, borderColor),
         modifier = modifier.heightIn(min = 48.dp)
     ) {
