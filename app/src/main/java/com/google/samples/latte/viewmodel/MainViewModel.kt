@@ -374,4 +374,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playImmediately = true
         )
     }
+
+    fun togglePostTrack(track: MusicTrack, label: String) {
+        val user = currentUser.value ?: return
+        val activeId = activeSyncRoomId.value
+        val activeRoom = activeId?.let { syncRooms.value[it] }
+        if (activeId != null && activeRoom?.currentTrack?.videoId == track.videoId) {
+            repository.updateSyncPlayback(
+                roomId = activeId,
+                isPlaying = !activeRoom.isPlaying,
+                positionSeconds = activeRoom.expectedPositionNow(serverClockOffsetMs.value),
+                actorUid = user.uid
+            )
+        } else {
+            playTrackQuickly(track, label)
+        }
+    }
 }

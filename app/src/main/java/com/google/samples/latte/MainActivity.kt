@@ -694,8 +694,10 @@ fun LatteAppRoot(
                                 onIncrementExternalShare = { postId ->
                                     vm.repository.incrementShareCount(postId)
                                 },
+                                activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
+                                isActiveTrackPlaying = activeSyncState?.isPlaying == true,
                                 onPlayAttachedTrack = { track ->
-                                    vm.playTrackQuickly(track, "Bảng tin • ${track.artist}")
+                                    vm.togglePostTrack(track, "Bảng tin • ${track.artist}")
                                 },
                                 isRefreshingFeed = isRefreshingFeed,
                                 feedRefreshTick = feedRefreshTick,

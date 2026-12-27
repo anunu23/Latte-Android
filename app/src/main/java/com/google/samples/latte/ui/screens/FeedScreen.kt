@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.gestures.Orientation
@@ -55,6 +58,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -105,9 +109,7 @@ import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.PostComment
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.ImageViewerDialog
-import com.google.samples.latte.ui.components.MusicSourceBadge
 import com.google.samples.latte.ui.components.ViewerImageItem
-import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.util.TimeFormatters
 import kotlinx.coroutines.launch
@@ -124,6 +126,8 @@ fun FeedScreen(
     onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
+    activeTrackVideoId: String? = null,
+    isActiveTrackPlaying: Boolean = false,
     onPlayAttachedTrack: (MusicTrack) -> Unit,
     isRefreshingFeed: Boolean = false,
     feedRefreshTick: Long = 0L,
@@ -215,6 +219,8 @@ fun FeedScreen(
                     FeedPostCard(
                         post = post,
                         isLiked = currentUser.uid in post.likedByUids,
+                        activeTrackVideoId = activeTrackVideoId,
+                        isActiveTrackPlaying = isActiveTrackPlaying,
                         onLikeClick = { onToggleLike(post.id) },
                         onCommentClick = { activeCommentPostId = post.id },
                         onShareClick = { activeSharePost = post },
@@ -383,6 +389,8 @@ fun FeedScreen(
 private fun FeedPostCard(
     post: FeedPost,
     isLiked: Boolean,
+    activeTrackVideoId: String?,
+    isActiveTrackPlaying: Boolean,
     onLikeClick: () -> Unit,
     onCommentClick: () -> Unit,
     onShareClick: () -> Unit,
@@ -409,22 +417,120 @@ private fun FeedPostCard(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            // Header tác giả
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                UserAvatar(user = post.author, size = 44.dp, showOnlineBadge = true)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp)
+        ) {
+            // Header tác giả + nhạc đính kèm dạng tiêu đề chạy ngang hàng với tên hiển thị
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                UserAvatar(user = post.author, size = 42.dp, showOnlineBadge = true)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(
+                    modifier = if (post.attachedTrack != null) {
+                        Modifier.widthIn(max = 118.dp)
+                    } else {
+                        Modifier.weight(1f)
+                    }
+                ) {
                     Text(
                         text = post.author.displayName,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = remember(post.createdAtEpochMs, refreshTick) { TimeFormatters.relativeTimeVi(post.createdAtEpochMs) },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                post.attachedTrack?.let { track ->
+                    val isThisTrackPlaying = activeTrackVideoId == track.videoId && isActiveTrackPlaying
+                    val marqueeLabel = remember(track.title, track.artist) {
+                        if (track.artist.isNotBlank()) "${track.title} • ${track.artist}" else track.title
+                    }
+                    val playInteraction = remember { MutableInteractionSource() }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isThisTrackPlaying)
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                        else
+                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 9.dp, end = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = if (isThisTrackPlaying)
+                                    MaterialTheme.colorScheme.primary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = marqueeLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isThisTrackPlaying) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isThisTrackPlaying)
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                else
+                                    MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        velocity = 28.dp
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPlayTrack(track)
+                                },
+                                interactionSource = playInteraction,
+                                shape = CircleShape,
+                                color = if (isThisTrackPlaying)
+                                    MaterialTheme.colorScheme.primary
+                                else
+                                    MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .expressivePressScale(playInteraction, pressedScale = 0.88f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isThisTrackPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isThisTrackPlaying) "Tạm dừng nhạc" else "Phát nhạc",
+                                        tint = if (isThisTrackPlaying)
+                                            MaterialTheme.colorScheme.onPrimary
+                                        else
+                                            MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -496,165 +602,192 @@ private fun FeedPostCard(
                 }
             }
 
-            // Thẻ bài hát YouTube / YouTube Music đính kèm (nếu có)
-            post.attachedTrack?.let { track ->
-                Spacer(modifier = Modifier.height(12.dp))
-                Surface(
-                    onClick = { onPlayTrack(track) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+            val likeCount = post.likedByUids.size
+            val commentCount = post.comments.size
+            val shareCount = post.shareCount
+
+            if (likeCount > 0 || commentCount > 0 || shareCount > 0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MusicTrackCover(
-                            track = track,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            MusicSourceBadge(sourceType = track.sourceType, audioFormat = track.audioFormat)
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = track.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(38.dp)
+                    if (likeCount > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE11D48)),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Phát nhạc",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    imageVector = Icons.Rounded.Favorite,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
                                 )
                             }
+                            Text(
+                                text = likeCount.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (commentCount > 0) {
+                            Text(
+                                text = "$commentCount bình luận",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onCommentClick() }
+                                    .padding(horizontal = 2.dp, vertical = 1.dp)
+                            )
+                        }
+                        if (shareCount > 0) {
+                            Text(
+                                text = "$shareCount lượt chia sẻ",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onShareClick() }
+                                    .padding(horizontal = 2.dp, vertical = 1.dp)
+                            )
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            Spacer(modifier = Modifier.height(6.dp))
 
-            // Thanh tương tác thu gọn (icon + số đếm) giúp tiết kiệm diện tích và không bị tràn chữ
+            // 3 nút tương tác chia đều toàn chiều ngang giống bố cục Facebook
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val likeInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onLikeClick()
-                    },
-                    interactionSource = likeInteraction,
-                    shape = RoundedCornerShape(50),
-                    color = if (isLiked)
-                        Color(0xFFE11D48).copy(alpha = 0.12f)
-                    else
-                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                    modifier = Modifier.expressivePressScale(likeInteraction, pressedScale = 0.92f)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .expressivePressScale(likeInteraction, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = likeInteraction,
+                            indication = LocalIndication.current
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLikeClick()
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Yêu thích",
-                            tint = heartColor,
-                            modifier = Modifier
-                                .size(17.dp)
-                                .graphicsLayer { scaleX = heartScale; scaleY = heartScale }
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = post.likedByUids.size.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = heartColor
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = "Thích",
+                        tint = heartColor,
+                        modifier = Modifier
+                            .size(19.dp)
+                            .graphicsLayer { scaleX = heartScale; scaleY = heartScale }
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Thích",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isLiked) FontWeight.SemiBold else FontWeight.Medium,
+                        color = heartColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
 
                 val commentInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCommentClick()
-                    },
-                    interactionSource = commentInteraction,
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                    modifier = Modifier.expressivePressScale(commentInteraction, pressedScale = 0.92f)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .expressivePressScale(commentInteraction, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = commentInteraction,
+                            indication = LocalIndication.current
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCommentClick()
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ChatBubbleOutline,
-                            contentDescription = "Bình luận",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = post.comments.size.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.ChatBubbleOutline,
+                        contentDescription = "Bình luận",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Bình luận",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
 
                 val shareInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onShareClick()
-                    },
-                    interactionSource = shareInteraction,
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                    modifier = Modifier.expressivePressScale(shareInteraction, pressedScale = 0.92f)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .expressivePressScale(shareInteraction, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = shareInteraction,
+                            indication = LocalIndication.current
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onShareClick()
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Share,
-                            contentDescription = "Chia sẻ",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = post.shareCount.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Chia sẻ",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Chia sẻ",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
