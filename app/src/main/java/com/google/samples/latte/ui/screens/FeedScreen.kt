@@ -685,20 +685,6 @@ private fun CreatePostModalSheet(
         "https://images.unsplash.com/photo-1516280440614-37939bbacd81?w=900"
     )
 
-    LaunchedEffect(threadRows.size) {
-        val parentId = pendingScrollParentId
-        if (parentId != null) {
-            val targetIdx = threadRows.indexOfLast { it.rootParentId == parentId }
-            if (targetIdx >= 0) {
-                listState.animateScrollToItem(targetIdx)
-            }
-            pendingScrollParentId = null
-        } else if (shouldScrollToBottom && threadRows.isNotEmpty()) {
-            listState.animateScrollToItem(threadRows.lastIndex)
-            shouldScrollToBottom = false
-        }
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -867,6 +853,20 @@ private fun CommentsModalSheet(
                     add(CommentThreadRow(comment = reply, rootParentId = parent.id, isReply = true))
                 }
             }
+        }
+    }
+
+    LaunchedEffect(threadRows.size) {
+        val parentId = pendingScrollParentId
+        if (parentId != null) {
+            val targetIdx = threadRows.indexOfLast { it.rootParentId == parentId }
+            if (targetIdx >= 0) {
+                listState.animateScrollToItem(targetIdx)
+            }
+            pendingScrollParentId = null
+        } else if (shouldScrollToBottom && threadRows.isNotEmpty()) {
+            listState.animateScrollToItem(threadRows.lastIndex)
+            shouldScrollToBottom = false
         }
     }
 
