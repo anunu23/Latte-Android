@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.graphicsLayer
@@ -45,7 +46,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -55,7 +56,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +93,7 @@ import com.google.samples.latte.ui.components.MusicSourceBadge
 import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.util.TimeFormatters
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,19 +108,26 @@ fun FeedScreen(
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
     onPlayAttachedTrack: (MusicTrack) -> Unit,
+    isRefreshingFeed: Boolean = false,
+    feedRefreshTick: Long = 0L,
+    onRefreshFeed: () -> Unit = {},
     bottomBarInset: Dp = 0.dp
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     var showComposerSheet by remember { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .stretchOverscroll(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 92.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 82.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Ô tạo bài viết nhanh kiểu Google+ / Material You
@@ -189,20 +200,46 @@ fun FeedScreen(
                         onLikeClick = { onToggleLike(post.id) },
                         onCommentClick = { activeCommentPostId = post.id },
                         onShareClick = { activeSharePost = post },
-                        onPlayTrack = onPlayAttachedTrack
+                        onPlayTrack = onPlayAttachedTrack,
+                        refreshTick = feedRefreshTick
                     )
                 }
             }
         }
 
-        ExtendedFloatingActionButton(
-            onClick = { showComposerSheet = true },
-            icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-            text = { Text("Đăng bài") },
+        val topBtnInteraction = remember { MutableInteractionSource() }
+        FloatingActionButton(
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onRefreshFeed()
+                coroutineScope.launch {
+                    listState.animateScrollToItem(0)
+                }
+            },
+            interactionSource = topBtnInteraction,
+            shape = CircleShape,
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = bottomBarInset + 18.dp)
-        )
+                .padding(end = 16.dp, bottom = bottomBarInset + 14.dp)
+                .size(50.dp)
+                .expressivePressScale(topBtnInteraction, pressedScale = 0.90f)
+        ) {
+            if (isRefreshingFeed) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.5.dp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = "Lên đầu trang và làm mới Bảng tin"
+                )
+            }
+        }
     }
 
     // BottomSheet Tạo Bài Viết (Hỗ trợ chỉ chữ, chỉ ảnh, hoặc chữ + nhiều ảnh + nhạc YT)
@@ -310,7 +347,8 @@ private fun FeedPostCard(
     onLikeClick: () -> Unit,
     onCommentClick: () -> Unit,
     onShareClick: () -> Unit,
-    onPlayTrack: (MusicTrack) -> Unit
+    onPlayTrack: (MusicTrack) -> Unit,
+    refreshTick: Long = 0L
 ) {
     val motion = LocalMotionProfile.current
     val haptics = LocalHapticFeedback.current
@@ -343,7 +381,7 @@ private fun FeedPostCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = TimeFormatters.relativeTimeVi(post.createdAtEpochMs),
+                        text = remember(post.createdAtEpochMs, refreshTick) { TimeFormatters.relativeTimeVi(post.createdAtEpochMs) },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

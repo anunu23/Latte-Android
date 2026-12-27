@@ -443,6 +443,13 @@ class LatteRepository(context: Context) {
         }
     }
 
+    fun refreshPosts() {
+        // Sắp xếp lại bài mới nhất lên đầu (khi gắn Firebase Firestore sẽ đồng bộ tải lại tại đây)
+        _posts.update { current ->
+            current.sortedByDescending { it.createdAtEpochMs }.toList()
+        }
+    }
+
     // ================= CHAT & SYNCED MUSIC ACTIONS =================
 
     fun sendMessage(

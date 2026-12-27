@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -54,6 +55,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isResolvingLink = MutableStateFlow(false)
     val isResolvingLink: StateFlow<Boolean> = _isResolvingLink.asStateFlow()
+
+    private val _isRefreshingFeed = MutableStateFlow(false)
+    val isRefreshingFeed: StateFlow<Boolean> = _isRefreshingFeed.asStateFlow()
+
+    private val _feedRefreshTick = MutableStateFlow(0L)
+    val feedRefreshTick: StateFlow<Long> = _feedRefreshTick.asStateFlow()
 
     init {
         authRepository.checkExistingSession(application)
@@ -117,6 +124,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             repository.createPost(user, text, imageUrls, track)
             _snackbarMessage.value = "Đã đăng lên Bảng tin!"
+        }
+    }
+
+    fun refreshFeed() {
+        if (_isRefreshingFeed.value) return
+        viewModelScope.launch {
+            _isRefreshingFeed.value = true
+            repository.refreshPosts()
+            delay(500L)
+            _feedRefreshTick.value = System.currentTimeMillis()
+            _isRefreshingFeed.value = false
+            _snackbarMessage.value = "Đã làm mới Bảng tin!"
         }
     }
 

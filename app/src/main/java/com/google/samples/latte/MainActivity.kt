@@ -209,6 +209,8 @@ fun LatteAppRoot(vm: MainViewModel) {
     val activeSyncState by vm.activeSyncState.collectAsStateWithLifecycle()
     val serverOffsetMs by vm.serverClockOffsetMs.collectAsStateWithLifecycle()
     val isResolvingLink by vm.isResolvingLink.collectAsStateWithLifecycle()
+    val isRefreshingFeed by vm.isRefreshingFeed.collectAsStateWithLifecycle()
+    val feedRefreshTick by vm.feedRefreshTick.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
     val useDynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
     val darkOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
@@ -643,6 +645,9 @@ fun LatteAppRoot(vm: MainViewModel) {
                                 onPlayAttachedTrack = { track ->
                                     vm.playTrackQuickly(track, "Bảng tin • ${track.artist}")
                                 },
+                                isRefreshingFeed = isRefreshingFeed,
+                                feedRefreshTick = feedRefreshTick,
+                                onRefreshFeed = { vm.refreshFeed() },
                                 bottomBarInset = overlayBottomBarInset
                             )
                         }
