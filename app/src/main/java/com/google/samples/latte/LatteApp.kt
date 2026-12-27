@@ -11,6 +11,7 @@ import com.google.firebase.FirebaseApp
 import com.google.samples.latte.data.AuthRepository
 import com.google.samples.latte.data.LatteRepository
 import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.notification.ActivityNotificationHelper
 import com.google.samples.latte.notification.MessageNotificationHelper
 
 class LatteApp : Application(), ImageLoaderFactory {
@@ -32,6 +33,9 @@ class LatteApp : Application(), ImageLoaderFactory {
     var visibleConversationId: String? = null
 
     @Volatile
+    var isViewingNotificationsTab: Boolean = false
+
+    @Volatile
     var notificationsEnabled: Boolean = true
 
     override fun onCreate() {
@@ -45,6 +49,7 @@ class LatteApp : Application(), ImageLoaderFactory {
         authRepository = AuthRepository()
         repository = LatteRepository(this)
         MessageNotificationHelper.createChannel(this)
+        ActivityNotificationHelper.createChannel(this)
 
         repository.onIncomingMessageListener = { conversation, message ->
             val selfUser = authRepository.currentUser.value ?: UserProfile(
@@ -60,6 +65,21 @@ class LatteApp : Application(), ImageLoaderFactory {
                     conversation = conversation,
                     recentMessages = recent,
                     selfUser = selfUser
+                )
+            }
+        }
+
+        repository.onIncomingActivityNotificationListener = { item ->
+            val selfUser = authRepository.currentUser.value ?: UserProfile(
+                uid = "me_local",
+                displayName = "Bạn",
+                email = ""
+            )
+            val viewingNotifScreen = isAppInForeground && isViewingNotificationsTab
+            if (notificationsEnabled && !viewingNotifScreen && item.actor.uid != selfUser.uid && !repository.isBlocked(selfUser.uid, item.actor.uid)) {
+                ActivityNotificationHelper.showActivityNotification(
+                    context = this,
+                    item = item
                 )
             }
         }

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
@@ -48,6 +49,7 @@ fun ProfileSettingsSheet(
     onToggleDynamicColor: (Boolean) -> Unit,
     onChangeDarkTheme: (Boolean?) -> Unit,
     onTestIncomingNotification: () -> Unit = {},
+    onTestActivityNotification: () -> Unit = {},
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -123,15 +125,15 @@ fun ProfileSettingsSheet(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Thông báo tin nhắn",
+                            text = "Thông báo tin nhắn & hoạt động",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = if (notificationsEnabled) {
-                                "Đang bật banner & trả lời nhanh trên thanh thông báo"
+                                "Đang bật thông báo tin nhắn, lượt thích, bình luận & kết bạn"
                             } else {
-                                "Đã tắt thông báo khi có tin nhắn mới đến"
+                                "Đã tắt thông báo tin nhắn & hoạt động mới"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -227,6 +229,16 @@ fun ProfileSettingsSheet(
                 Icon(Icons.Rounded.NotificationsActive, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Thử thông báo tin nhắn mới (sau 3 giây)")
+            }
+
+            FilledTonalButton(
+                onClick = onTestActivityNotification,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Notifications, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Thử thông báo hoạt động mới (sau 3 giây)")
             }
 
             FilledTonalButton(

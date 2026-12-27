@@ -12,6 +12,7 @@ import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
+import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.util.AudioFileResolver
@@ -42,6 +43,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val serverClockOffsetMs = repository.serverClockOffsetMs
     val friendshipsByUser = repository.friendshipsByUser
     val blockedByUser = repository.blockedByUser
+    val outgoingFriendRequests = repository.outgoingFriendRequests
+    val incomingFriendRequests = repository.incomingFriendRequests
+    val notifications = repository.notifications
 
     val activeSyncState = combine(syncRooms, activeSyncRoomId) { rooms, activeId ->
         activeId?.let { rooms[it] }
@@ -132,10 +136,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.ensureInitialFriendsFor(user)
     }
 
-    fun addFriend(targetUser: UserProfile) {
+    fun sendFriendRequest(targetUser: UserProfile) {
         val me = currentUser.value ?: return
-        repository.addFriend(me, targetUser)
-        _snackbarMessage.value = "Đã kết bạn với ${targetUser.displayName}!"
+        repository.sendFriendRequest(me, targetUser)
+        _snackbarMessage.value = "Đã gửi lời mời kết bạn tới ${targetUser.displayName} (chờ xác nhận)!"
+    }
+
+    fun cancelFriendRequest(targetUser: UserProfile) {
+        val me = currentUser.value ?: return
+        repository.cancelFriendRequest(me.uid, targetUser.uid)
+        _snackbarMessage.value = "Đã hủy lời mời kết bạn tới ${targetUser.displayName}"
+    }
+
+    fun acceptFriendRequest(requesterUser: UserProfile) {
+        val me = currentUser.value ?: return
+        repository.acceptFriendRequest(me, requesterUser)
+        _snackbarMessage.value = "Bạn và ${requesterUser.displayName} đã trở thành bạn bè!"
+    }
+
+    fun declineFriendRequest(requesterUser: UserProfile) {
+        val me = currentUser.value ?: return
+        repository.declineFriendRequest(me.uid, requesterUser.uid)
+        _snackbarMessage.value = "Đã xóa lời mời kết bạn từ ${requesterUser.displayName}"
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        repository.markNotificationRead(notificationId)
+    }
+
+    fun markAllNotificationsRead() {
+        repository.markAllNotificationsRead()
+        _snackbarMessage.value = "Đã đánh dấu đọc tất cả thông báo"
     }
 
     fun unfriend(targetUser: UserProfile) {
@@ -405,6 +436,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var demoIncomingCursor = 0
+    private var demoActivityCursor = 0
+
+    /**
+     * Hẹn giờ gửi 1 thông báo hoạt động mẫu sau delayMs để test:
+     * lần lượt xoay vòng Lời mời kết bạn, Thích bài viết, Thích ảnh, Bình luận và Chia sẻ bài viết.
+     */
+    fun scheduleDemoActivityNotification(delayMs: Long = 3000L) {
+        viewModelScope.launch {
+            delay(delayMs)
+            val me = currentUser.value ?: return@launch
+            val sampleUsers = repository.getAllSampleUsers()
+            val samplePost = repository.posts.value.firstOrNull { it.imageUrls.isNotEmpty() }
+                ?: repository.posts.value.firstOrNull()
+            val sampleImage = samplePost?.imageUrls?.firstOrNull()
+                ?: "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=900"
+
+            val step = demoActivityCursor % 5
+            demoActivityCursor++
+
+            when (step) {
+                0 -> {
+                    val candidate = sampleUsers.firstOrNull {
+                        !repository.isBlocked(me.uid, it.uid) &&
+                            it.uid !in repository.friendshipsByUser.value[me.uid].orEmpty()
+                    } ?: sampleUsers.firstOrNull { !repository.isBlocked(me.uid, it.uid) }
+                    if (candidate != null && candidate.uid !in repository.friendshipsByUser.value[me.uid].orEmpty()) {
+                        repository.receiveFriendRequest(fromUser = candidate, toUser = me)
+                    } else if (candidate != null) {
+                        repository.pushActivityNotification(
+                            type = NotificationType.POST_LIKE,
+                            actor = candidate,
+                            targetPostId = samplePost?.id,
+                            previewText = samplePost?.text?.take(70).orEmpty(),
+                            previewImageUrl = sampleImage
+                        )
+                    }
+                }
+                1 -> {
+                    val actor = sampleUsers.getOrNull(0) ?: return@launch
+                    repository.pushActivityNotification(
+                        type = NotificationType.POST_LIKE,
+                        actor = actor,
+                        targetPostId = samplePost?.id,
+                        previewText = samplePost?.text?.take(70).orEmpty(),
+                        previewImageUrl = sampleImage
+                    )
+                }
+                2 -> {
+                    val actor = sampleUsers.getOrNull(2) ?: return@launch
+                    repository.pushActivityNotification(
+                        type = NotificationType.PHOTO_LIKE,
+                        actor = actor,
+                        targetPostId = samplePost?.id,
+                        previewText = "Ảnh nổi bật trong album của bạn",
+                        previewImageUrl = sampleImage
+                    )
+                }
+                3 -> {
+                    val actor = sampleUsers.getOrNull(1) ?: return@launch
+                    repository.pushActivityNotification(
+                        type = NotificationType.COMMENT,
+                        actor = actor,
+                        targetPostId = samplePost?.id,
+                        previewText = "Bài nhạc này nghe chill cực kỳ luôn cậu ơi! 🎧",
+                        previewImageUrl = sampleImage
+                    )
+                }
+                else -> {
+                    val actor = sampleUsers.getOrNull(3) ?: return@launch
+                    repository.pushActivityNotification(
+                        type = NotificationType.POST_SHARE,
+                        actor = actor,
+                        targetPostId = samplePost?.id,
+                        previewText = samplePost?.text?.take(70).orEmpty(),
+                        previewImageUrl = sampleImage
+                    )
+                }
+            }
+        }
+    }
 
     /**
      * Hẹn giờ gửi 1 tin nhắn mẫu đến sau delayMs để người dùng kiểm tra thực tế:

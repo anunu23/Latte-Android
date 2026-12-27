@@ -12,9 +12,41 @@ enum class MusicSourceType {
 @Serializable
 enum class FriendshipStatus {
     NONE,
+    REQUEST_SENT,
+    REQUEST_RECEIVED,
     FRIENDS,
     BLOCKED
 }
+
+@Serializable
+enum class NotificationType {
+    POST_LIKE,
+    PHOTO_LIKE,
+    COMMENT,
+    POST_SHARE,
+    FRIEND_REQUEST,
+    FRIEND_ACCEPTED
+}
+
+@Serializable
+enum class FriendRequestState {
+    PENDING,
+    ACCEPTED,
+    DECLINED
+}
+
+@Serializable
+data class AppNotification(
+    val id: String = "",
+    val type: NotificationType = NotificationType.POST_LIKE,
+    val actor: UserProfile = UserProfile(),
+    val targetPostId: String? = null,
+    val previewText: String = "",
+    val previewImageUrl: String = "",
+    val isRead: Boolean = false,
+    val requestState: FriendRequestState = FriendRequestState.PENDING,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
 
 @Serializable
 data class UserProfile(

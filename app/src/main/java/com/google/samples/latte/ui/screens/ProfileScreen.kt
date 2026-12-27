@@ -37,9 +37,11 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Interests
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -118,7 +120,10 @@ fun ProfileScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onMessageUser: (UserProfile) -> Unit,
-    onAddFriend: (UserProfile) -> Unit = {},
+    onSendFriendRequest: (UserProfile) -> Unit = {},
+    onCancelFriendRequest: (UserProfile) -> Unit = {},
+    onAcceptFriendRequest: (UserProfile) -> Unit = {},
+    onDeclineFriendRequest: (UserProfile) -> Unit = {},
     onUnfriend: (UserProfile) -> Unit = {},
     onBlockUser: (UserProfile) -> Unit = {},
     onUnblockUser: (UserProfile) -> Unit = {},
@@ -148,6 +153,7 @@ fun ProfileScreen(
     var showFriendsSheet by remember(profileUser.uid) { mutableStateOf(false) }
     var showFriendActionDialog by remember(profileUser.uid) { mutableStateOf(false) }
     var showUnblockDialog by remember(profileUser.uid) { mutableStateOf(false) }
+    var showCancelRequestDialog by remember(profileUser.uid) { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
     var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
@@ -371,7 +377,7 @@ fun ProfileScreen(
                                         FilledTonalButton(
                                             onClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onAddFriend(profileUser)
+                                                onSendFriendRequest(profileUser)
                                             },
                                             shape = RoundedCornerShape(50),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -384,6 +390,31 @@ fun ProfileScreen(
                                             Spacer(modifier = Modifier.width(5.dp))
                                             Text("Kết bạn", maxLines = 1, softWrap = false)
                                         }
+                                    }
+                                    FriendshipStatus.REQUEST_SENT -> {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showCancelRequestDialog = true
+                                            },
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                            ),
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.HourglassTop,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Đã gửi", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    FriendshipStatus.REQUEST_RECEIVED -> {
+                                        // Hiển thị banner xác nhận / từ chối nổi bật ngay bên dưới tiểu sử để tránh chật hàng nút
                                     }
                                     FriendshipStatus.FRIENDS -> {
                                         FilledTonalButton(
@@ -580,6 +611,89 @@ fun ProfileScreen(
                                     showFriendsSheet = true
                                 }
                         )
+                    }
+                }
+            }
+
+            // 2b. Banner xác nhận khi đối phương đã gửi lời mời kết bạn
+            if (!isOwnProfile && friendshipStatus == FriendshipStatus.REQUEST_RECEIVED) {
+                item(key = "profile_incoming_request", contentType = "friend_request_banner") {
+                    Card(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "${profileUser.displayName} đã gửi lời mời kết bạn",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onAcceptFriendRequest(profileUser)
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Xác nhận", maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onDeclineFriendRequest(profileUser)
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Xóa lời mời", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1110,6 +1224,30 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+
+    // Xác nhận hủy lời mời kết bạn khi bấm vào nút "Đã gửi"
+    if (showCancelRequestDialog && !isOwnProfile) {
+        AlertDialog(
+            onDismissRequest = { showCancelRequestDialog = false },
+            title = { Text("Hủy lời mời kết bạn?") },
+            text = { Text("Lời mời kết bạn đã gửi tới ${profileUser.displayName} đang chờ xác nhận. Bạn muốn thu hồi không?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCancelRequestDialog = false
+                        onCancelFriendRequest(profileUser)
+                    }
+                ) {
+                    Text("Hủy lời mời", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelRequestDialog = false }) {
+                    Text("Giữ lại")
+                }
+            }
+        )
     }
 
     // Xác nhận bỏ chặn khi bấm vào nút "Đã chặn"

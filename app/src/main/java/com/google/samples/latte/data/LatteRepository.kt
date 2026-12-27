@@ -6,10 +6,13 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
+import com.google.samples.latte.model.AppNotification
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.ChatMessage
 import com.google.samples.latte.model.FeedPost
+import com.google.samples.latte.model.FriendRequestState
 import com.google.samples.latte.model.FriendshipStatus
+import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicSourceType
@@ -34,6 +37,7 @@ class LatteRepository(context: Context) {
     val serverClockOffsetMs: StateFlow<Long> = _serverClockOffsetMs.asStateFlow()
 
     var onIncomingMessageListener: ((ChatConversation, ChatMessage) -> Unit)? = null
+    var onIncomingActivityNotificationListener: ((AppNotification) -> Unit)? = null
 
     // Người dùng mẫu cho không gian mạng xã hội sống động
     private val userLanAnh = UserProfile(
@@ -417,6 +421,60 @@ class LatteRepository(context: Context) {
     private val _blockedByUser = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val blockedByUser: StateFlow<Map<String, Set<String>>> = _blockedByUser.asStateFlow()
 
+    // Hàng chờ lời mời kết bạn 2 chiều (cần người nhận bấm Xác nhận mới trở thành bạn bè)
+    private val _outgoingFriendRequests = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val outgoingFriendRequests: StateFlow<Map<String, Set<String>>> = _outgoingFriendRequests.asStateFlow()
+
+    private val _incomingFriendRequests = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val incomingFriendRequests: StateFlow<Map<String, Set<String>>> = _incomingFriendRequests.asStateFlow()
+
+    // 6. THÔNG BÁO HOẠT ĐỘNG (thích bài viết, thích ảnh, bình luận, chia sẻ, lời mời kết bạn)
+    private val _notifications = MutableStateFlow(
+        listOf(
+            AppNotification(
+                id = "notif_seed_1",
+                type = NotificationType.POST_LIKE,
+                actor = userHoangNam,
+                targetPostId = "post_1",
+                previewText = "Đêm Hà Nội se lạnh, mở một chút Lofi trên YouTube Music...",
+                previewImageUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400",
+                isRead = false,
+                createdAtEpochMs = System.currentTimeMillis() - 420_000L
+            ),
+            AppNotification(
+                id = "notif_seed_2",
+                type = NotificationType.PHOTO_LIKE,
+                actor = userThaoVy,
+                targetPostId = "post_1",
+                previewText = "Ảnh trong bài viết đêm Hà Nội",
+                previewImageUrl = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=900",
+                isRead = false,
+                createdAtEpochMs = System.currentTimeMillis() - 960_000L
+            ),
+            AppNotification(
+                id = "notif_seed_3",
+                type = NotificationType.COMMENT,
+                actor = userLanAnh,
+                targetPostId = "post_1",
+                previewText = "Đúng rồi, bật thêm chế độ lặp lại nữa là hết sảy!",
+                previewImageUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400",
+                isRead = true,
+                createdAtEpochMs = System.currentTimeMillis() - 2_400_000L
+            ),
+            AppNotification(
+                id = "notif_seed_4",
+                type = NotificationType.POST_SHARE,
+                actor = userQuocanh,
+                targetPostId = "post_2",
+                previewText = "Góc làm việc cuối tuần. Mình vừa tạo một Ô nghe nhạc...",
+                previewImageUrl = "https://images.unsplash.com/photo-1498050108023-c5249f4df085?w=400",
+                isRead = true,
+                createdAtEpochMs = System.currentTimeMillis() - 5_400_000L
+            )
+        )
+    )
+    val notifications: StateFlow<List<AppNotification>> = _notifications.asStateFlow()
+
     init {
         if (hasFirebase) {
             observeFirebaseClockOffset()
@@ -616,6 +674,12 @@ class LatteRepository(context: Context) {
         if (targetUid in _friendshipsByUser.value[currentUid].orEmpty()) {
             return FriendshipStatus.FRIENDS
         }
+        if (targetUid in _incomingFriendRequests.value[currentUid].orEmpty()) {
+            return FriendshipStatus.REQUEST_RECEIVED
+        }
+        if (targetUid in _outgoingFriendRequests.value[currentUid].orEmpty()) {
+            return FriendshipStatus.REQUEST_SENT
+        }
         return FriendshipStatus.NONE
     }
 
@@ -623,20 +687,132 @@ class LatteRepository(context: Context) {
         return otherUid in _blockedByUser.value[currentUid].orEmpty()
     }
 
-    fun addFriend(currentUser: UserProfile, targetUser: UserProfile) {
+    /**
+     * Gửi lời mời kết bạn (KHÔNG tự trở thành bạn bè ngay — phải chờ người nhận xác nhận).
+     */
+    fun sendFriendRequest(currentUser: UserProfile, targetUser: UserProfile) {
         if (currentUser.uid == targetUser.uid) return
         if (isBlocked(currentUser.uid, targetUser.uid)) return
+        if (targetUser.uid in _friendshipsByUser.value[currentUser.uid].orEmpty()) return
+        if (targetUser.uid in _incomingFriendRequests.value[currentUser.uid].orEmpty()) return
         knownUsersByUid[currentUser.uid] = currentUser
         knownUsersByUid[targetUser.uid] = targetUser
-        _friendshipsByUser.update { map ->
+        _outgoingFriendRequests.update { map ->
             val mutable = map.toMutableMap()
             mutable[currentUser.uid] = mutable[currentUser.uid].orEmpty() + targetUser.uid
+            mutable
+        }
+        _incomingFriendRequests.update { map ->
+            val mutable = map.toMutableMap()
             mutable[targetUser.uid] = mutable[targetUser.uid].orEmpty() + currentUser.uid
             mutable
         }
     }
 
+    fun cancelFriendRequest(senderUid: String, receiverUid: String) {
+        _outgoingFriendRequests.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[senderUid] = mutable[senderUid].orEmpty() - receiverUid
+            mutable
+        }
+        _incomingFriendRequests.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[receiverUid] = mutable[receiverUid].orEmpty() - senderUid
+            mutable
+        }
+    }
+
+    /**
+     * Nhận lời mời kết bạn mới từ người khác (từ Firebase sau này hoặc giả lập test thông báo).
+     */
+    fun receiveFriendRequest(fromUser: UserProfile, toUser: UserProfile): AppNotification? {
+        if (fromUser.uid == toUser.uid) return null
+        if (isBlocked(toUser.uid, fromUser.uid)) return null
+        if (fromUser.uid in _friendshipsByUser.value[toUser.uid].orEmpty()) return null
+        knownUsersByUid[fromUser.uid] = fromUser
+        knownUsersByUid[toUser.uid] = toUser
+
+        _outgoingFriendRequests.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[toUser.uid] = mutable[toUser.uid].orEmpty() - fromUser.uid
+            mutable[fromUser.uid] = mutable[fromUser.uid].orEmpty() + toUser.uid
+            mutable
+        }
+        _incomingFriendRequests.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[fromUser.uid] = mutable[fromUser.uid].orEmpty() - toUser.uid
+            mutable[toUser.uid] = mutable[toUser.uid].orEmpty() + fromUser.uid
+            mutable
+        }
+
+        _notifications.update { list ->
+            list.filterNot {
+                it.type == NotificationType.FRIEND_REQUEST &&
+                    it.actor.uid == fromUser.uid &&
+                    it.requestState == FriendRequestState.PENDING
+            }
+        }
+
+        return pushActivityNotification(
+            type = NotificationType.FRIEND_REQUEST,
+            actor = fromUser,
+            targetPostId = null,
+            previewText = if (fromUser.hometown.isNotBlank()) "Sống tại ${fromUser.hometown}" else fromUser.bio,
+            previewImageUrl = ""
+        )
+    }
+
+    fun acceptFriendRequest(currentUser: UserProfile, requesterUser: UserProfile) {
+        if (currentUser.uid == requesterUser.uid) return
+        if (isBlocked(currentUser.uid, requesterUser.uid)) return
+        knownUsersByUid[currentUser.uid] = currentUser
+        knownUsersByUid[requesterUser.uid] = requesterUser
+
+        cancelFriendRequest(requesterUser.uid, currentUser.uid)
+        cancelFriendRequest(currentUser.uid, requesterUser.uid)
+
+        _friendshipsByUser.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[currentUser.uid] = mutable[currentUser.uid].orEmpty() + requesterUser.uid
+            mutable[requesterUser.uid] = mutable[requesterUser.uid].orEmpty() + currentUser.uid
+            mutable
+        }
+
+        _notifications.update { list ->
+            list.map { item ->
+                if (item.type == NotificationType.FRIEND_REQUEST &&
+                    item.actor.uid == requesterUser.uid &&
+                    item.requestState == FriendRequestState.PENDING
+                ) {
+                    item.copy(isRead = true, requestState = FriendRequestState.ACCEPTED)
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
+    fun declineFriendRequest(currentUid: String, requesterUid: String) {
+        cancelFriendRequest(requesterUid, currentUid)
+        cancelFriendRequest(currentUid, requesterUid)
+
+        _notifications.update { list ->
+            list.map { item ->
+                if (item.type == NotificationType.FRIEND_REQUEST &&
+                    item.actor.uid == requesterUid &&
+                    item.requestState == FriendRequestState.PENDING
+                ) {
+                    item.copy(isRead = true, requestState = FriendRequestState.DECLINED)
+                } else {
+                    item
+                }
+            }
+        }
+    }
+
     fun unfriend(currentUid: String, targetUid: String) {
+        cancelFriendRequest(currentUid, targetUid)
+        cancelFriendRequest(targetUid, currentUid)
         _friendshipsByUser.update { map ->
             val mutable = map.toMutableMap()
             mutable[currentUid] = mutable[currentUid].orEmpty() - targetUid
@@ -653,6 +829,18 @@ class LatteRepository(context: Context) {
             mutable[currentUid] = mutable[currentUid].orEmpty() + targetUid
             mutable
         }
+        _notifications.update { list ->
+            list.map { item ->
+                if (item.type == NotificationType.FRIEND_REQUEST &&
+                    item.actor.uid == targetUid &&
+                    item.requestState == FriendRequestState.PENDING
+                ) {
+                    item.copy(isRead = true, requestState = FriendRequestState.DECLINED)
+                } else {
+                    item
+                }
+            }
+        }
     }
 
     fun unblockUser(currentUid: String, targetUid: String) {
@@ -662,6 +850,46 @@ class LatteRepository(context: Context) {
             mutable
         }
     }
+
+    // ================= ACTIVITY NOTIFICATIONS ACTIONS =================
+
+    fun pushActivityNotification(
+        type: NotificationType,
+        actor: UserProfile,
+        targetPostId: String? = null,
+        previewText: String = "",
+        previewImageUrl: String = ""
+    ): AppNotification {
+        val item = AppNotification(
+            id = "notif_${UUID.randomUUID().toString().take(8)}",
+            type = type,
+            actor = actor,
+            targetPostId = targetPostId,
+            previewText = previewText.trim(),
+            previewImageUrl = previewImageUrl,
+            isRead = false,
+            requestState = FriendRequestState.PENDING,
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        _notifications.update { list -> listOf(item) + list }
+        onIncomingActivityNotificationListener?.invoke(item)
+        return item
+    }
+
+    fun markNotificationRead(notificationId: String) {
+        _notifications.update { list ->
+            list.map { if (it.id == notificationId) it.copy(isRead = true) else it }
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        _notifications.update { list ->
+            list.map { if (!it.isRead) it.copy(isRead = true) else it }
+        }
+    }
+
+    fun getAllSampleUsers(): List<UserProfile> =
+        listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)
 
     // ================= CHAT & SYNCED MUSIC ACTIONS =================
 

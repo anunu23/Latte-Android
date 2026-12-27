@@ -43,6 +43,11 @@
             android:enabled="true"
             android:exported="false" />
 
+        <receiver
+            android:name=".notification.ActivityNotificationReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
     </application>
 
 </manifest>

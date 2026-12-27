@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.compose.runtime.DisposableEffect
 import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.notification.ActivityNotificationHelper
 import com.google.samples.latte.notification.MessageNotificationHelper
 import com.google.samples.latte.service.MusicPlaybackService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,9 +73,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
@@ -122,6 +125,7 @@ import com.google.samples.latte.ui.screens.AuthScreen
 import com.google.samples.latte.ui.screens.ChatScreen
 import com.google.samples.latte.ui.screens.ConnectScreen
 import com.google.samples.latte.ui.screens.FeedScreen
+import com.google.samples.latte.ui.screens.NotificationsScreen
 import com.google.samples.latte.ui.screens.ProfileScreen
 import com.google.samples.latte.ui.screens.ProfileSettingsSheet
 import com.google.samples.latte.ui.theme.GoogleWindowTransitions
@@ -136,12 +140,14 @@ enum class MainTab(
 ) {
     FEED("Bảng tin", Icons.Rounded.DynamicFeed, Icons.Outlined.DynamicFeed),
     CHAT("Trò chuyện", Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline),
-    CONNECT("Kết nối", Icons.Rounded.GridView, Icons.Outlined.GridView)
+    CONNECT("Kết nối", Icons.Rounded.GridView, Icons.Outlined.GridView),
+    NOTIFICATIONS("Thông báo", Icons.Rounded.Notifications, Icons.Outlined.Notifications)
 }
 
 class MainActivity : ComponentActivity() {
 
     private val pendingOpenConvId = MutableStateFlow<String?>(null)
+    private val pendingOpenNotifications = MutableStateFlow(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -166,6 +172,7 @@ class MainActivity : ComponentActivity() {
             val dynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
             val darkOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
             val openConvFromNotif by pendingOpenConvId.collectAsStateWithLifecycle()
+            val openNotifTabFlag by pendingOpenNotifications.collectAsStateWithLifecycle()
 
             LatteTheme(
                 darkThemeOverride = darkOverride,
@@ -174,7 +181,9 @@ class MainActivity : ComponentActivity() {
                 LatteAppRoot(
                     vm = vm,
                     pendingOpenConvId = openConvFromNotif,
-                    onConsumedOpenConvId = { pendingOpenConvId.value = null }
+                    onConsumedOpenConvId = { pendingOpenConvId.value = null },
+                    pendingOpenNotifications = openNotifTabFlag,
+                    onConsumedOpenNotifications = { pendingOpenNotifications.value = false }
                 )
             }
         }
@@ -192,6 +201,13 @@ class MainActivity : ComponentActivity() {
         val convId = intent.getStringExtra(MessageNotificationHelper.EXTRA_OPEN_CONVERSATION_ID)
         if (shouldOpenChat && !convId.isNullOrBlank()) {
             pendingOpenConvId.value = convId
+        }
+        val shouldOpenNotifications = intent.getBooleanExtra(
+            ActivityNotificationHelper.EXTRA_OPEN_NOTIFICATIONS_TAB,
+            false
+        )
+        if (shouldOpenNotifications) {
+            pendingOpenNotifications.value = true
         }
     }
 
@@ -220,6 +236,7 @@ class MainActivity : ComponentActivity() {
         (application as? LatteApp)?.let {
             it.isAppInForeground = false
             it.visibleConversationId = null
+            it.isViewingNotificationsTab = false
         }
         BackgroundAudioController.ensureBackgroundAudioAlive()
     }
@@ -243,7 +260,9 @@ class MainActivity : ComponentActivity() {
 fun LatteAppRoot(
     vm: MainViewModel,
     pendingOpenConvId: String? = null,
-    onConsumedOpenConvId: () -> Unit = {}
+    onConsumedOpenConvId: () -> Unit = {},
+    pendingOpenNotifications: Boolean = false,
+    onConsumedOpenNotifications: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -264,6 +283,9 @@ fun LatteAppRoot(
     val notificationsEnabled by vm.notificationsEnabled.collectAsStateWithLifecycle()
     val friendshipsByUser by vm.friendshipsByUser.collectAsStateWithLifecycle()
     val blockedByUser by vm.blockedByUser.collectAsStateWithLifecycle()
+    val outgoingFriendRequests by vm.outgoingFriendRequests.collectAsStateWithLifecycle()
+    val incomingFriendRequests by vm.incomingFriendRequests.collectAsStateWithLifecycle()
+    val notifications by vm.notifications.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val motion = LocalMotionProfile.current
@@ -382,11 +404,13 @@ fun LatteAppRoot(
             }
             val inDetailChatRoom = currentTab == MainTab.CHAT && activeChatConv != null
             val totalUnreadChats = remember(conversations) { conversations.sumOf { it.unreadCount } }
+            val totalUnreadNotifications = remember(notifications) { notifications.count { !it.isRead } }
 
-            LaunchedEffect(inDetailChatRoom, activeChatConv?.id) {
+            LaunchedEffect(currentTab, inDetailChatRoom, activeChatConv?.id, viewingProfileUid) {
                 val app = context.applicationContext as? LatteApp
                 val conv = activeChatConv
                 app?.visibleConversationId = if (inDetailChatRoom) conv?.id else null
+                app?.isViewingNotificationsTab = currentTab == MainTab.NOTIFICATIONS && viewingProfileUid == null
                 if (inDetailChatRoom && conv != null) {
                     MessageNotificationHelper.cancelForConversation(context, conv.id)
                 }
@@ -426,6 +450,7 @@ fun LatteAppRoot(
             var visitedFeed by rememberSaveable { mutableStateOf(currentTab == MainTab.FEED) }
             var visitedChat by rememberSaveable { mutableStateOf(currentTab == MainTab.CHAT) }
             var visitedConnect by rememberSaveable { mutableStateOf(currentTab == MainTab.CONNECT) }
+            var visitedNotifications by rememberSaveable { mutableStateOf(currentTab == MainTab.NOTIFICATIONS) }
 
             // Làm ấm cây Compose của 2 tab còn lại sau khung hình đầu (unplaced -> không vẽ, không tốn mạng tải ảnh)
             LaunchedEffect(Unit) {
@@ -434,6 +459,7 @@ fun LatteAppRoot(
                 visitedFeed = true
                 visitedChat = true
                 visitedConnect = true
+                visitedNotifications = true
             }
 
             // Chuyển tab đồng bộ ngay trong callback nhấn (UNDISPATCHED) để bỏ hẳn độ trễ 1-2 frame qua LaunchedEffect
@@ -442,6 +468,7 @@ fun LatteAppRoot(
                     MainTab.FEED -> visitedFeed = true
                     MainTab.CHAT -> visitedChat = true
                     MainTab.CONNECT -> visitedConnect = true
+                    MainTab.NOTIFICATIONS -> visitedNotifications = true
                 }
                 if (target != currentTab) {
                     val prev = currentTab
@@ -471,6 +498,18 @@ fun LatteAppRoot(
                     MessageNotificationHelper.cancelForConversation(context, targetConv.id)
                     switchToTab(MainTab.CHAT)
                     onConsumedOpenConvId()
+                }
+            }
+
+            // Mở thẳng tab Thông báo khi chạm vào thông báo đẩy hoạt động (thích, bình luận, chia sẻ, lời mời kết bạn)
+            LaunchedEffect(pendingOpenNotifications) {
+                if (pendingOpenNotifications) {
+                    viewingProfileUid = null
+                    retainedProfileUid = null
+                    isProfilePredictiveBack = false
+                    activeChatConvId = null
+                    switchToTab(MainTab.NOTIFICATIONS)
+                    onConsumedOpenNotifications()
                 }
             }
 
@@ -904,6 +943,57 @@ fun LatteAppRoot(
                         }
                     }
 
+                    if (visitedNotifications || currentTab == MainTab.NOTIFICATIONS) {
+                        Box(modifier = tabLayerModifier(MainTab.NOTIFICATIONS)) {
+                            NotificationsScreen(
+                                currentUser = loggedInUser,
+                                notifications = notifications,
+                                allPosts = posts,
+                                conversations = conversations,
+                                activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
+                                isActiveTrackPlaying = activeSyncState?.isPlaying == true,
+                                onMarkRead = { notifId ->
+                                    vm.markNotificationRead(notifId)
+                                    ActivityNotificationHelper.cancelNotification(context, notifId)
+                                },
+                                onMarkAllRead = {
+                                    notifications.forEach { item ->
+                                        if (!item.isRead) {
+                                            ActivityNotificationHelper.cancelNotification(context, item.id)
+                                        }
+                                    }
+                                    vm.markAllNotificationsRead()
+                                },
+                                onAcceptFriendRequest = { requester ->
+                                    ActivityNotificationHelper.cancelByRequester(context, notifications, requester.uid)
+                                    vm.acceptFriendRequest(requester)
+                                },
+                                onDeclineFriendRequest = { requester ->
+                                    ActivityNotificationHelper.cancelByRequester(context, notifications, requester.uid)
+                                    vm.declineFriendRequest(requester)
+                                },
+                                onOpenUserProfile = { user -> openProfile(user) },
+                                onToggleLike = { postId -> vm.toggleLike(postId) },
+                                onAddComment = { postId, text, parentId, replyTo ->
+                                    vm.commentOnPost(postId, text, parentId, replyTo)
+                                },
+                                onShareToProfile = { post, caption ->
+                                    vm.sharePostToProfile(post, caption)
+                                },
+                                onShareToChat = { postId, conv, summary, track ->
+                                    vm.sharePostToChat(postId, conv, summary, track)
+                                },
+                                onIncrementExternalShare = { postId ->
+                                    vm.repository.incrementShareCount(postId)
+                                },
+                                onPlayAttachedTrack = { track ->
+                                    vm.togglePostTrack(track, "Thông báo • ${track.artist}")
+                                },
+                                bottomBarInset = overlayBottomBarInset
+                            )
+                        }
+                    }
+
                     // Overlay NavigationBar trượt bằng GPU (zero re-measure màn hình khi mở/đóng phòng chat)
                     Box(
                         modifier = Modifier
@@ -958,8 +1048,13 @@ fun LatteAppRoot(
                                                 scaleY = iconScale
                                             }
                                         ) {
-                                            if (tab == MainTab.CHAT && totalUnreadChats > 0) {
-                                                BadgedBox(badge = { Badge { Text(totalUnreadChats.toString()) } }) {
+                                            val badgeCount = when (tab) {
+                                                MainTab.CHAT -> totalUnreadChats
+                                                MainTab.NOTIFICATIONS -> totalUnreadNotifications
+                                                else -> 0
+                                            }
+                                            if (badgeCount > 0) {
+                                                BadgedBox(badge = { Badge { Text(badgeCount.toString()) } }) {
                                                     Icon(
                                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                                                         contentDescription = tab.title
@@ -990,7 +1085,7 @@ fun LatteAppRoot(
             val activeProfileFriends = remember(activeProfileUser?.uid, friendshipsByUser, blockedByUser, loggedInUser, posts, conversations) {
                 activeProfileUser?.let { vm.repository.getFriendsOf(it.uid) }.orEmpty()
             }
-            val activeFriendshipStatus = remember(activeProfileUser?.uid, loggedInUser.uid, friendshipsByUser, blockedByUser) {
+            val activeFriendshipStatus = remember(activeProfileUser?.uid, loggedInUser.uid, friendshipsByUser, blockedByUser, outgoingFriendRequests, incomingFriendRequests) {
                 activeProfileUser?.let {
                     vm.repository.getFriendshipStatus(loggedInUser.uid, it.uid)
                 } ?: com.google.samples.latte.model.FriendshipStatus.NONE
@@ -1056,7 +1151,16 @@ fun LatteAppRoot(
                                 switchToTab(MainTab.CHAT)
                             }
                         },
-                        onAddFriend = { targetUser -> vm.addFriend(targetUser) },
+                        onSendFriendRequest = { targetUser -> vm.sendFriendRequest(targetUser) },
+                        onCancelFriendRequest = { targetUser -> vm.cancelFriendRequest(targetUser) },
+                        onAcceptFriendRequest = { requester ->
+                            ActivityNotificationHelper.cancelByRequester(context, notifications, requester.uid)
+                            vm.acceptFriendRequest(requester)
+                        },
+                        onDeclineFriendRequest = { requester ->
+                            ActivityNotificationHelper.cancelByRequester(context, notifications, requester.uid)
+                            vm.declineFriendRequest(requester)
+                        },
                         onUnfriend = { targetUser -> vm.unfriend(targetUser) },
                         onBlockUser = { targetUser -> vm.blockUser(targetUser) },
                         onUnblockUser = { targetUser -> vm.unblockUser(targetUser) },
@@ -1101,6 +1205,17 @@ fun LatteAppRoot(
                         } else {
                             vm.showMessage("Tin nhắn mẫu sẽ đến sau 3 giây — bạn có thể về màn hình chính để thử!")
                             vm.scheduleDemoIncomingNotification(3000L)
+                        }
+                    },
+                    onTestActivityNotification = {
+                        showSettingsSheet = false
+                        if (!notificationsEnabled) {
+                            vm.showMessage("Bạn đang tắt Thông báo — hãy bật lại trong Cài đặt để thử!")
+                        } else if (!ActivityNotificationHelper.hasNotificationPermission(context)) {
+                            vm.showMessage("Bạn hãy cấp quyền Thông báo cho Latte trong Cài đặt ứng dụng để thấy banner!")
+                        } else {
+                            vm.showMessage("Thông báo hoạt động mẫu sẽ đến sau 3 giây — bạn có thể về màn hình chính để thử!")
+                            vm.scheduleDemoActivityNotification(3000L)
                         }
                     },
                     onChangeDarkTheme = { vm.setDarkThemeOverride(it) },
