@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
@@ -41,9 +42,15 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Interests
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +63,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -73,11 +81,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.FeedPost
+import com.google.samples.latte.model.FriendshipStatus
 import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.ImageViewerDialog
@@ -99,11 +111,17 @@ fun ProfileScreen(
     currentUser: UserProfile,
     allPosts: List<FeedPost>,
     conversations: List<ChatConversation>,
+    friendsList: List<UserProfile> = emptyList(),
+    friendshipStatus: FriendshipStatus = FriendshipStatus.NONE,
     activeTrackVideoId: String?,
     isActiveTrackPlaying: Boolean,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onMessageUser: (UserProfile) -> Unit,
+    onAddFriend: (UserProfile) -> Unit = {},
+    onUnfriend: (UserProfile) -> Unit = {},
+    onBlockUser: (UserProfile) -> Unit = {},
+    onUnblockUser: (UserProfile) -> Unit = {},
     onUpdateProfile: (
         displayName: String,
         bio: String,
@@ -126,7 +144,10 @@ fun ProfileScreen(
     val isOwnProfile = profileUser.uid == currentUser.uid
 
     var selectedFilter by remember(profileUser.uid) { mutableStateOf(ProfilePostFilter.ALL) }
-    var showEditSheet by remember { mutableStateOf(false) }
+    var showEditSheet by remember(profileUser.uid) { mutableStateOf(false) }
+    var showFriendsSheet by remember(profileUser.uid) { mutableStateOf(false) }
+    var showFriendActionDialog by remember(profileUser.uid) { mutableStateOf(false) }
+    var showUnblockDialog by remember(profileUser.uid) { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
     var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
@@ -322,12 +343,12 @@ fun ProfileScreen(
                             }
                         }
 
-                        // Hàng chứa nút Chỉnh sửa / Nhắn tin bên phải (nhường chỗ bên trái cho avatar chồng biên)
+                        // Hàng chứa nút Chỉnh sửa (trang cá nhân của mình) hoặc Kết bạn / Bạn bè + Nhắn tin (trang người khác)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 122.dp, end = 16.dp, top = 10.dp),
-                            horizontalArrangement = Arrangement.End,
+                                .padding(start = 116.dp, end = 14.dp, top = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isOwnProfile) {
@@ -342,21 +363,87 @@ fun ProfileScreen(
                                         modifier = Modifier.size(17.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Chỉnh sửa")
+                                    Text("Chỉnh sửa", maxLines = 1, softWrap = false)
                                 }
                             } else {
+                                when (friendshipStatus) {
+                                    FriendshipStatus.NONE -> {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onAddFriend(profileUser)
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PersonAdd,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Kết bạn", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    FriendshipStatus.FRIENDS -> {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showFriendActionDialog = true
+                                            },
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                contentColor = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.People,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Bạn bè", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                    FriendshipStatus.BLOCKED -> {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showUnblockDialog = true
+                                            },
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                            ),
+                                            shape = RoundedCornerShape(50),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Block,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Đã chặn", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+
                                 Button(
                                     onClick = { onMessageUser(profileUser) },
+                                    enabled = friendshipStatus != FriendshipStatus.BLOCKED,
                                     shape = RoundedCornerShape(50),
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.Chat,
                                         contentDescription = null,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Nhắn tin")
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Nhắn tin", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -451,14 +538,17 @@ fun ProfileScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "${originalPosts.size} bài đã đăng",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { selectedFilter = ProfilePostFilter.ORIGINAL }
                         )
                         Text(
                             text = "•",
@@ -468,7 +558,27 @@ fun ProfileScreen(
                         Text(
                             text = "${sharedPosts.size} bài chia sẻ",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { selectedFilter = ProfilePostFilter.SHARED }
+                        )
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        Text(
+                            text = "${friendsList.size} bạn bè",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showFriendsSheet = true
+                                }
                         )
                     }
                 }
@@ -554,6 +664,129 @@ fun ProfileScreen(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3b. Danh sách bạn bè (3 avatar + tên nick + nút Xem thêm mở cửa sổ 1/2 màn hình)
+            item(key = "profile_friends_preview", contentType = "friends") {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Bạn bè",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${friendsList.size} bạn bè",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (friendsList.isEmpty()) {
+                            Text(
+                                text = "Chưa có bạn bè nào.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        } else {
+                            val previewFriends = friendsList.take(3)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                previewFriends.forEach { friend ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                if (friend.uid != profileUser.uid) {
+                                                    onOpenUserProfile(friend)
+                                                }
+                                            }
+                                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                                    ) {
+                                        UserAvatar(
+                                            user = friend,
+                                            size = 54.dp,
+                                            showOnlineBadge = true
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = friend.displayName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+
+                                repeat((3 - previewFriends.size).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showFriendsSheet = true
+                                        }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(54.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreHoriz,
+                                                contentDescription = "Xem thêm bạn bè",
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Xem thêm",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
                         }
@@ -758,6 +991,310 @@ fun ProfileScreen(
                 showEditSheet = false
             }
         )
+    }
+
+    // Cửa sổ nhỏ khi bấm vào nút "Bạn bè": Hủy kết bạn hoặc Chặn
+    if (showFriendActionDialog && !isOwnProfile) {
+        Dialog(onDismissRequest = { showFriendActionDialog = false }) {
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        UserAvatar(user = profileUser, size = 36.dp, showOnlineBadge = true)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = profileUser.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Tùy chọn bạn bè",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { showFriendActionDialog = false },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Đóng",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showFriendActionDialog = false
+                                onUnfriend(profileUser)
+                            }
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PersonRemove,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "Hủy kết bạn",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Xóa khỏi danh sách bạn bè",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showFriendActionDialog = false
+                                onBlockUser(profileUser)
+                            }
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Block,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "Chặn",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = "Ngừng nhắn tin và ẩn thông báo từ người này",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Xác nhận bỏ chặn khi bấm vào nút "Đã chặn"
+    if (showUnblockDialog && !isOwnProfile) {
+        AlertDialog(
+            onDismissRequest = { showUnblockDialog = false },
+            title = { Text("Bỏ chặn ${profileUser.displayName}?") },
+            text = { Text("Sau khi bỏ chặn, bạn có thể nhắn tin và gửi lời mời kết bạn lại.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUnblockDialog = false
+                        onUnblockUser(profileUser)
+                    }
+                ) {
+                    Text("Bỏ chặn")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnblockDialog = false }) {
+                    Text("Hủy")
+                }
+            }
+        )
+    }
+
+    // Cửa sổ 1/2 màn hình hiển thị toàn bộ danh sách bạn bè
+    if (showFriendsSheet) {
+        FriendsListModalSheet(
+            ownerName = profileUser.displayName,
+            friends = friendsList,
+            currentUserUid = currentUser.uid,
+            onDismiss = { showFriendsSheet = false },
+            onSelectFriend = { friend ->
+                showFriendsSheet = false
+                if (friend.uid != profileUser.uid) {
+                    onOpenUserProfile(friend)
+                }
+            },
+            onMessageFriend = { friend ->
+                showFriendsSheet = false
+                onMessageUser(friend)
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FriendsListModalSheet(
+    ownerName: String,
+    friends: List<UserProfile>,
+    currentUserUid: String,
+    onDismiss: () -> Unit,
+    onSelectFriend: (UserProfile) -> Unit,
+    onMessageFriend: (UserProfile) -> Unit
+) {
+    val configuration = LocalConfiguration.current
+    val halfScreenHeight = (configuration.screenHeightDp * 0.5f).dp
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(halfScreenHeight)
+                .padding(horizontal = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Bạn bè (${friends.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Danh sách bạn bè của $ownerName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Đóng danh sách bạn bè",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            if (friends.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Chưa có bạn bè nào.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .stretchOverscroll(),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(
+                        items = friends,
+                        key = { it.uid },
+                        contentType = { "friend_row" }
+                    ) { friend ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onSelectFriend(friend) }
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UserAvatar(
+                                user = friend,
+                                size = 46.dp,
+                                showOnlineBadge = true
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = friend.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subtitle = friend.hometown.ifBlank { friend.bio }
+                                if (subtitle.isNotBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (friend.uid != currentUserUid) {
+                                IconButton(
+                                    onClick = { onMessageFriend(friend) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                        contentDescription = "Nhắn tin với ${friend.displayName}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

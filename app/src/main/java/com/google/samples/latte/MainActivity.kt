@@ -262,6 +262,8 @@ fun LatteAppRoot(
     val useDynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
     val darkOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
     val notificationsEnabled by vm.notificationsEnabled.collectAsStateWithLifecycle()
+    val friendshipsByUser by vm.friendshipsByUser.collectAsStateWithLifecycle()
+    val blockedByUser by vm.blockedByUser.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val motion = LocalMotionProfile.current
@@ -374,6 +376,9 @@ fun LatteAppRoot(
 
             val activeChatConv = remember(conversations, activeChatConvId) {
                 conversations.find { it.id == activeChatConvId }
+            }
+            LaunchedEffect(loggedInUser.uid) {
+                vm.ensureInitialFriends(loggedInUser)
             }
             val inDetailChatRoom = currentTab == MainTab.CHAT && activeChatConv != null
             val totalUnreadChats = remember(conversations) { conversations.sumOf { it.unreadCount } }
@@ -977,10 +982,18 @@ fun LatteAppRoot(
             }
 
             val activeProfileUid = viewingProfileUid ?: retainedProfileUid
-            val activeProfileUser = remember(activeProfileUid, loggedInUser, posts, conversations, listeningBoxes) {
+            val activeProfileUser = remember(activeProfileUid, loggedInUser, posts, conversations, listeningBoxes, friendshipsByUser) {
                 activeProfileUid?.let { uid ->
                     if (uid == loggedInUser.uid) loggedInUser else vm.resolveUserProfile(uid)
                 }
+            }
+            val activeProfileFriends = remember(activeProfileUser?.uid, friendshipsByUser, blockedByUser, loggedInUser, posts, conversations) {
+                activeProfileUser?.let { vm.repository.getFriendsOf(it.uid) }.orEmpty()
+            }
+            val activeFriendshipStatus = remember(activeProfileUser?.uid, loggedInUser.uid, friendshipsByUser, blockedByUser) {
+                activeProfileUser?.let {
+                    vm.repository.getFriendshipStatus(loggedInUser.uid, it.uid)
+                } ?: com.google.samples.latte.model.FriendshipStatus.NONE
             }
 
             if (activeProfileUser != null) {
@@ -1027,16 +1040,26 @@ fun LatteAppRoot(
                         currentUser = loggedInUser,
                         allPosts = posts,
                         conversations = conversations,
+                        friendsList = activeProfileFriends,
+                        friendshipStatus = activeFriendshipStatus,
                         activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
                         isActiveTrackPlaying = activeSyncState?.isPlaying == true,
                         onBack = { closeProfile(false) },
                         onOpenSettings = { showSettingsSheet = true },
                         onMessageUser = { targetUser ->
-                            val conv = vm.repository.startOrOpenDirectChat(targetUser)
-                            closeProfile(false)
-                            activeChatConvId = conv.id
-                            switchToTab(MainTab.CHAT)
+                            if (vm.repository.isBlocked(loggedInUser.uid, targetUser.uid)) {
+                                vm.showMessage("Bạn đã chặn ${targetUser.displayName}. Hãy bỏ chặn để nhắn tin.")
+                            } else {
+                                val conv = vm.repository.startOrOpenDirectChat(targetUser)
+                                closeProfile(false)
+                                activeChatConvId = conv.id
+                                switchToTab(MainTab.CHAT)
+                            }
                         },
+                        onAddFriend = { targetUser -> vm.addFriend(targetUser) },
+                        onUnfriend = { targetUser -> vm.unfriend(targetUser) },
+                        onBlockUser = { targetUser -> vm.blockUser(targetUser) },
+                        onUnblockUser = { targetUser -> vm.unblockUser(targetUser) },
                         onUpdateProfile = { name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl ->
                             vm.updateProfile(name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl)
                         },

@@ -53,7 +53,7 @@ class LatteApp : Application(), ImageLoaderFactory {
                 email = ""
             )
             val isViewingSameChat = isAppInForeground && visibleConversationId == conversation.id
-            if (notificationsEnabled && !isViewingSameChat && message.sender.uid != selfUser.uid) {
+            if (notificationsEnabled && !isViewingSameChat && message.sender.uid != selfUser.uid && !repository.isBlocked(selfUser.uid, message.sender.uid)) {
                 val recent = repository.getRecentMessages(conversation.id, limit = 5)
                 MessageNotificationHelper.showIncomingMessageNotification(
                     context = this,

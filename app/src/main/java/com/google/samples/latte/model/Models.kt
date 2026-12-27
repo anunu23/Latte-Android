@@ -10,6 +10,13 @@ enum class MusicSourceType {
 }
 
 @Serializable
+enum class FriendshipStatus {
+    NONE,
+    FRIENDS,
+    BLOCKED
+}
+
+@Serializable
 data class UserProfile(
     val uid: String = "",
     val displayName: String = "",

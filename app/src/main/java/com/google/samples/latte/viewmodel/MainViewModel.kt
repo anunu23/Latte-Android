@@ -40,6 +40,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val syncRooms = repository.syncRooms
     val activeSyncRoomId = repository.activeSyncRoomId
     val serverClockOffsetMs = repository.serverClockOffsetMs
+    val friendshipsByUser = repository.friendshipsByUser
+    val blockedByUser = repository.blockedByUser
 
     val activeSyncState = combine(syncRooms, activeSyncRoomId) { rooms, activeId ->
         activeId?.let { rooms[it] }
@@ -124,6 +126,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val me = currentUser.value
         if (me != null && me.uid == uid) return me
         return repository.getUserProfile(uid)
+    }
+
+    fun ensureInitialFriends(user: UserProfile) {
+        repository.ensureInitialFriendsFor(user)
+    }
+
+    fun addFriend(targetUser: UserProfile) {
+        val me = currentUser.value ?: return
+        repository.addFriend(me, targetUser)
+        _snackbarMessage.value = "Đã kết bạn với ${targetUser.displayName}!"
+    }
+
+    fun unfriend(targetUser: UserProfile) {
+        val me = currentUser.value ?: return
+        repository.unfriend(me.uid, targetUser.uid)
+        _snackbarMessage.value = "Đã hủy kết bạn với ${targetUser.displayName}"
+    }
+
+    fun blockUser(targetUser: UserProfile) {
+        val me = currentUser.value ?: return
+        repository.blockUser(me.uid, targetUser.uid)
+        _snackbarMessage.value = "Đã chặn ${targetUser.displayName}"
+    }
+
+    fun unblockUser(targetUser: UserProfile) {
+        val me = currentUser.value ?: return
+        repository.unblockUser(me.uid, targetUser.uid)
+        _snackbarMessage.value = "Đã bỏ chặn ${targetUser.displayName}"
     }
 
     // AUTH

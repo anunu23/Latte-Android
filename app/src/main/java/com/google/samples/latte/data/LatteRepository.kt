@@ -9,6 +9,7 @@ import com.google.firebase.database.ValueEventListener
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.ChatMessage
 import com.google.samples.latte.model.FeedPost
+import com.google.samples.latte.model.FriendshipStatus
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicSourceType
@@ -390,6 +391,32 @@ class LatteRepository(context: Context) {
     private val _activeSyncRoomId = MutableStateFlow<String?>(null)
     val activeSyncRoomId: StateFlow<String?> = _activeSyncRoomId.asStateFlow()
 
+    // 5. HỆ THỐNG BẠN BÈ & CHẶN (Reciprocal Friendships + Block list)
+    private val knownUsersByUid = mutableMapOf<String, UserProfile>(
+        userLanAnh.uid to userLanAnh,
+        userHoangNam.uid to userHoangNam,
+        userThaoVy.uid to userThaoVy,
+        userQuocanh.uid to userQuocanh
+    )
+    private val seededFriendUsers = mutableSetOf<String>(
+        userLanAnh.uid,
+        userHoangNam.uid,
+        userThaoVy.uid,
+        userQuocanh.uid
+    )
+    private val _friendshipsByUser = MutableStateFlow<Map<String, Set<String>>>(
+        mapOf(
+            userLanAnh.uid to setOf(userHoangNam.uid, userThaoVy.uid, userQuocanh.uid),
+            userHoangNam.uid to setOf(userLanAnh.uid, userThaoVy.uid, userQuocanh.uid),
+            userThaoVy.uid to setOf(userLanAnh.uid, userHoangNam.uid, userQuocanh.uid),
+            userQuocanh.uid to setOf(userLanAnh.uid, userHoangNam.uid, userThaoVy.uid)
+        )
+    )
+    val friendshipsByUser: StateFlow<Map<String, Set<String>>> = _friendshipsByUser.asStateFlow()
+
+    private val _blockedByUser = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val blockedByUser: StateFlow<Map<String, Set<String>>> = _blockedByUser.asStateFlow()
+
     init {
         if (hasFirebase) {
             observeFirebaseClockOffset()
@@ -486,6 +513,7 @@ class LatteRepository(context: Context) {
     }
 
     fun getUserProfile(uid: String): UserProfile? {
+        knownUsersByUid[uid]?.let { return it }
         val sampleUsers = listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)
         sampleUsers.find { it.uid == uid }?.let { return it }
         _posts.value.forEach { post ->
@@ -502,6 +530,7 @@ class LatteRepository(context: Context) {
     }
 
     fun syncAuthorProfile(updatedUser: UserProfile) {
+        knownUsersByUid[updatedUser.uid] = updatedUser
         _posts.update { list ->
             list.map { post ->
                 val newAuthor = if (post.author.uid == updatedUser.uid) updatedUser else post.author
@@ -546,6 +575,92 @@ class LatteRepository(context: Context) {
             listOf(sharedEntry) + bumped
         }
         return sharedEntry
+    }
+
+    // ================= FRIENDSHIP & BLOCK ACTIONS =================
+
+    fun ensureInitialFriendsFor(user: UserProfile) {
+        if (user.uid.isBlank()) return
+        knownUsersByUid[user.uid] = user
+        if (user.uid !in seededFriendUsers) {
+            seededFriendUsers.add(user.uid)
+            // Mặc định kết bạn với Hoàng Nam, Thảo Vy, Quốc Anh (giữ Lan Anh ở trạng thái Kết bạn để tiện kiểm thử)
+            val initialFriends = setOf(userHoangNam.uid, userThaoVy.uid, userQuocanh.uid)
+            _friendshipsByUser.update { map ->
+                val mutable = map.toMutableMap()
+                val mySet = mutable[user.uid].orEmpty() + initialFriends
+                mutable[user.uid] = mySet
+                initialFriends.forEach { fUid ->
+                    mutable[fUid] = mutable[fUid].orEmpty() + user.uid
+                }
+                mutable
+            }
+        }
+    }
+
+    fun getFriendsOf(uid: String): List<UserProfile> {
+        val friendUids = _friendshipsByUser.value[uid].orEmpty()
+        val blocked = _blockedByUser.value[uid].orEmpty()
+        return friendUids
+            .filter { it !in blocked && it != uid }
+            .mapNotNull { getUserProfile(it) }
+    }
+
+    fun getFriendshipStatus(currentUid: String, targetUid: String): FriendshipStatus {
+        if (currentUid.isBlank() || targetUid.isBlank() || currentUid == targetUid) {
+            return FriendshipStatus.NONE
+        }
+        if (targetUid in _blockedByUser.value[currentUid].orEmpty()) {
+            return FriendshipStatus.BLOCKED
+        }
+        if (targetUid in _friendshipsByUser.value[currentUid].orEmpty()) {
+            return FriendshipStatus.FRIENDS
+        }
+        return FriendshipStatus.NONE
+    }
+
+    fun isBlocked(currentUid: String, otherUid: String): Boolean {
+        return otherUid in _blockedByUser.value[currentUid].orEmpty()
+    }
+
+    fun addFriend(currentUser: UserProfile, targetUser: UserProfile) {
+        if (currentUser.uid == targetUser.uid) return
+        if (isBlocked(currentUser.uid, targetUser.uid)) return
+        knownUsersByUid[currentUser.uid] = currentUser
+        knownUsersByUid[targetUser.uid] = targetUser
+        _friendshipsByUser.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[currentUser.uid] = mutable[currentUser.uid].orEmpty() + targetUser.uid
+            mutable[targetUser.uid] = mutable[targetUser.uid].orEmpty() + currentUser.uid
+            mutable
+        }
+    }
+
+    fun unfriend(currentUid: String, targetUid: String) {
+        _friendshipsByUser.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[currentUid] = mutable[currentUid].orEmpty() - targetUid
+            mutable[targetUid] = mutable[targetUid].orEmpty() - currentUid
+            mutable
+        }
+    }
+
+    fun blockUser(currentUid: String, targetUid: String) {
+        if (currentUid == targetUid) return
+        unfriend(currentUid, targetUid)
+        _blockedByUser.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[currentUid] = mutable[currentUid].orEmpty() + targetUid
+            mutable
+        }
+    }
+
+    fun unblockUser(currentUid: String, targetUid: String) {
+        _blockedByUser.update { map ->
+            val mutable = map.toMutableMap()
+            mutable[currentUid] = mutable[currentUid].orEmpty() - targetUid
+            mutable
+        }
     }
 
     // ================= CHAT & SYNCED MUSIC ACTIONS =================
