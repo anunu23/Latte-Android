@@ -208,10 +208,10 @@ fun ProfileScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         LazyColumn(
             modifier = Modifier
@@ -495,14 +495,18 @@ fun ProfileScreen(
                             .size(96.dp)
                     ) {
                         val avatarBounds = rememberBoundsHolder()
+                        val avatarInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .captureBounds(avatarBounds)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.background)
+                                .background(MaterialTheme.colorScheme.background, CircleShape)
                                 .padding(4.dp)
-                                .clickable {
+                                .expressivePressScale(avatarInteraction, pressedScale = 0.94f)
+                                .clickable(
+                                    interactionSource = avatarInteraction,
+                                    indication = null
+                                ) {
                                     val avUrl = profileUser.avatarUrl.ifBlank {
                                         "https://i.pravatar.cc/200?u=${profileUser.uid}"
                                     }
@@ -522,7 +526,7 @@ fun ProfileScreen(
                             UserAvatar(
                                 user = profileUser,
                                 size = 88.dp,
-                                showOnlineBadge = true
+                                showOnlineBadge = !isOwnProfile
                             )
                         }
                         if (isOwnProfile) {
@@ -565,7 +569,8 @@ fun ProfileScreen(
                     Text(
                         text = profileUser.displayName.ifBlank { "Người dùng Latte" },
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     if (profileUser.email.isNotBlank()) {
                         Text(

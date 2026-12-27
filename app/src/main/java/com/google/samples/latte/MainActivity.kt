@@ -55,6 +55,7 @@ import coil.compose.AsyncImage
 import com.google.samples.latte.ui.theme.LocalMotionProfile
 import com.google.samples.latte.ui.theme.MorphingContainerShape
 import com.google.samples.latte.ui.theme.captureBounds
+import com.google.samples.latte.ui.theme.expressivePressScale
 import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -74,7 +75,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -747,14 +747,18 @@ fun LatteAppRoot(
                                                 }
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 val topAvatarBounds = rememberBoundsHolder()
+                                                val topAvatarInteraction = remember { MutableInteractionSource() }
                                                 UserAvatar(
                                                     user = loggedInUser,
                                                     size = 36.dp,
                                                     showOnlineBadge = true,
                                                     modifier = Modifier
                                                         .captureBounds(topAvatarBounds)
-                                                        .clip(CircleShape)
-                                                        .clickable { openProfile(loggedInUser, topAvatarBounds.rect) }
+                                                        .expressivePressScale(topAvatarInteraction, pressedScale = 0.90f)
+                                                        .clickable(
+                                                            interactionSource = topAvatarInteraction,
+                                                            indication = null
+                                                        ) { openProfile(loggedInUser, topAvatarBounds.rect) }
                                                 )
                                             }
                                         }

@@ -447,14 +447,18 @@ internal fun FeedPostCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val authorAvatarInteraction = remember { MutableInteractionSource() }
                 UserAvatar(
                     user = post.author,
                     size = 42.dp,
                     showOnlineBadge = true,
                     modifier = Modifier
                         .captureBounds(authorAvatarBounds)
-                        .clip(CircleShape)
-                        .clickable { onOpenUserProfile(post.author, authorAvatarBounds.rect) }
+                        .expressivePressScale(authorAvatarInteraction, pressedScale = 0.92f)
+                        .clickable(
+                            interactionSource = authorAvatarInteraction,
+                            indication = null
+                        ) { onOpenUserProfile(post.author, authorAvatarBounds.rect) }
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(

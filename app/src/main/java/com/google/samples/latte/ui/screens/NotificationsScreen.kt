@@ -2,7 +2,6 @@ package com.google.samples.latte.ui.screens
 
 import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -155,7 +154,8 @@ fun NotificationsScreen(
                 Text(
                     text = "Hoạt động mới",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 if (unreadCount > 0) {
                     Surface(
@@ -568,38 +568,46 @@ private fun NotificationRoundedCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Avatar kèm huy hiệu loại hoạt động ở góc dưới phải
+                // Không clip(CircleShape) ở Box cha để icon chủ đề (tim, ảnh, bình luận, chia sẻ, kết bạn) hiển thị trọn vẹn không bị cắt
+                val avatarInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .size(50.dp)
-                        .captureBounds(avatarBounds)
-                        .clip(CircleShape)
-                        .clickable { onAvatarClick(avatarBounds.rect) }
+                        .size(54.dp)
+                        .expressivePressScale(avatarInteraction, pressedScale = 0.93f)
+                        .clickable(
+                            interactionSource = avatarInteraction,
+                            indication = null
+                        ) { onAvatarClick(avatarBounds.rect) }
                 ) {
                     UserAvatar(
                         user = item.actor,
-                        size = 48.dp,
-                        showOnlineBadge = false
+                        size = 46.dp,
+                        showOnlineBadge = false,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .captureBounds(avatarBounds)
                     )
                     Box(
                         modifier = Modifier
-                            .size(20.dp)
+                            .size(22.dp)
                             .align(Alignment.BottomEnd)
                             .clip(CircleShape)
-                            .background(badgeColor)
-                            .border(1.8.dp, cardBg, CircleShape),
+                            .background(cardBg)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = badgeIcon,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(11.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -699,7 +707,7 @@ private fun NotificationRoundedCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 62.dp),
+                        .padding(start = 64.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(

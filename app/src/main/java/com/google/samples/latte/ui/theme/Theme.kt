@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -162,7 +163,8 @@ fun LatteTheme(
         }
         CompositionLocalProvider(
             LocalOverscrollConfiguration provides null,
-            LocalMotionProfile provides motionProfile
+            LocalMotionProfile provides motionProfile,
+            LocalContentColor provides colorScheme.onBackground
         ) {
             content()
         }
