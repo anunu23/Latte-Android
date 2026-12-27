@@ -15,7 +15,11 @@ data class UserProfile(
     val displayName: String = "",
     val email: String = "",
     val avatarUrl: String = "",
+    val coverUrl: String = "",
     val bio: String = "Yêu âm nhạc & kết nối cảm xúc",
+    val hometown: String = "",
+    val birthDate: String = "",
+    val hobbies: List<String> = emptyList(),
     val isOnline: Boolean = true,
     val nowListeningTitle: String? = null
 )
@@ -80,7 +84,10 @@ data class FeedPost(
     val likedByUids: List<String> = emptyList(),
     val comments: List<PostComment> = emptyList(),
     val shareCount: Int = 0,
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val sharedBy: UserProfile? = null,
+    val shareCaption: String = "",
+    val sharedAtEpochMs: Long? = null
 )
 
 @Serializable

@@ -60,6 +60,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -124,8 +126,10 @@ fun FeedScreen(
     onCreatePost: (text: String, images: List<String>, youtubeUrl: String) -> Unit,
     onToggleLike: (String) -> Unit,
     onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
+    onShareToProfile: (post: FeedPost, caption: String) -> Unit = { _, _ -> },
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
+    onOpenUserProfile: (UserProfile) -> Unit = {},
     activeTrackVideoId: String? = null,
     isActiveTrackPlaying: Boolean = false,
     onPlayAttachedTrack: (MusicTrack) -> Unit,
@@ -225,6 +229,7 @@ fun FeedScreen(
                         onCommentClick = { activeCommentPostId = post.id },
                         onShareClick = { activeSharePost = post },
                         onPlayTrack = onPlayAttachedTrack,
+                        onOpenUserProfile = onOpenUserProfile,
                         onOpenImage = { urls, index, authorName, timeLabel ->
                             val viewerItems = urls.map { url ->
                                 ViewerImageItem(
@@ -310,83 +315,40 @@ fun FeedScreen(
         )
     }
 
-    // BottomSheet Chia Sẻ Bài Viết
+    // BottomSheet Chia Sẻ Bài Viết (hỗ trợ chia sẻ về trang cá nhân, gửi chat, hoặc ứng dụng khác)
     activeSharePost?.let { targetPost ->
-        ModalBottomSheet(
-            onDismissRequest = { activeSharePost = null },
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Chia sẻ bài viết",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    text = "Gửi nhanh vào cuộc Trò chuyện trên Latte:",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LazyRow(
-                    modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    items(conversations) { conv ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    val summary = "📌 Chia sẻ bài viết của ${targetPost.author.displayName}: \"${targetPost.text.take(80)}\""
-                                    onShareToChat(targetPost.id, conv, summary, targetPost.attachedTrack)
-                                    activeSharePost = null
-                                }
-                                .padding(8.dp)
-                        ) {
-                            UserAvatar(user = conv.partner, size = 52.dp, showOnlineBadge = true)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = conv.partner.displayName,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
+        SharePostModalSheet(
+            post = targetPost,
+            conversations = conversations,
+            onDismiss = { activeSharePost = null },
+            onShareToProfile = { caption ->
+                onShareToProfile(targetPost, caption)
+                activeSharePost = null
+            },
+            onShareToChat = { conv, summary ->
+                onShareToChat(targetPost.id, conv, summary, targetPost.attachedTrack)
+                activeSharePost = null
+            },
+            onExternalShare = {
+                onIncrementExternalShare(targetPost.id)
+                val shareText = buildString {
+                    append("${targetPost.author.displayName} trên Latte:\n")
+                    if (targetPost.text.isNotBlank()) append(targetPost.text).append("\n")
+                    targetPost.attachedTrack?.let { append("🎧 Nghe nhạc: ${it.originalUrl}") }
                 }
-                HorizontalDivider()
-                FilledTonalButton(
-                    onClick = {
-                        onIncrementExternalShare(targetPost.id)
-                        val shareText = buildString {
-                            append("${targetPost.author.displayName} trên Latte:\n")
-                            if (targetPost.text.isNotBlank()) append(targetPost.text).append("\n")
-                            targetPost.attachedTrack?.let { append("🎧 Nghe nhạc: ${it.originalUrl}") }
-                        }
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, shareText)
-                        }
-                        context.startActivity(Intent.createChooser(sendIntent, "Chia sẻ bài viết qua"))
-                        activeSharePost = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Outlined.Share, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Chia sẻ qua ứng dụng khác (Messenger, Gmail, Copy...)")
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareText)
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                context.startActivity(Intent.createChooser(sendIntent, "Chia sẻ bài viết qua"))
+                activeSharePost = null
             }
-        }
+        )
     }
 }
 
 @Composable
-private fun FeedPostCard(
+internal fun FeedPostCard(
     post: FeedPost,
     isLiked: Boolean,
     activeTrackVideoId: String?,
@@ -395,6 +357,7 @@ private fun FeedPostCard(
     onCommentClick: () -> Unit,
     onShareClick: () -> Unit,
     onPlayTrack: (MusicTrack) -> Unit,
+    onOpenUserProfile: (UserProfile) -> Unit = {},
     onOpenImage: (urls: List<String>, index: Int, authorName: String, timeLabel: String) -> Unit,
     refreshTick: Long = 0L
 ) {
@@ -420,19 +383,78 @@ private fun FeedPostCard(
         Column(
             modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp)
         ) {
+            // Nếu là bài chia sẻ về trang cá nhân -> hiện dòng người chia sẻ và lời nhắn phía trên
+            post.sharedBy?.let { sharer ->
+                val shareTimeText = remember(post.sharedAtEpochMs, post.createdAtEpochMs, refreshTick) {
+                    TimeFormatters.relativeTimeVi(post.sharedAtEpochMs ?: post.createdAtEpochMs)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenUserProfile(sharer) }
+                        .padding(vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Repeat,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    UserAvatar(user = sharer, size = 22.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                append(sharer.displayName)
+                            }
+                            append(" đã chia sẻ • $shareTimeText")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (post.shareCaption.isNotBlank()) {
+                    Text(
+                        text = post.shareCaption,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.padding(bottom = 10.dp)
+                )
+            }
+
             // Header tác giả + nhạc đính kèm dạng tiêu đề chạy ngang hàng với tên hiển thị
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                UserAvatar(user = post.author, size = 42.dp, showOnlineBadge = true)
+                UserAvatar(
+                    user = post.author,
+                    size = 42.dp,
+                    showOnlineBadge = true,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onOpenUserProfile(post.author) }
+                )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(
-                    modifier = if (post.attachedTrack != null) {
+                    modifier = (if (post.attachedTrack != null) {
                         Modifier.widthIn(max = 118.dp)
                     } else {
                         Modifier.weight(1f)
-                    }
+                    })
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenUserProfile(post.author) }
+                        .padding(vertical = 2.dp)
                 ) {
                     Text(
                         text = post.author.displayName,
@@ -954,7 +976,7 @@ private data class ReplyTarget(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CommentsModalSheet(
+internal fun CommentsModalSheet(
     post: FeedPost,
     onDismiss: () -> Unit,
     onSendComment: (text: String, parentCommentId: String?, replyToName: String?) -> Unit
@@ -1291,6 +1313,153 @@ private fun CommentThreadItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SharePostModalSheet(
+    post: FeedPost,
+    conversations: List<ChatConversation>,
+    onDismiss: () -> Unit,
+    onShareToProfile: (caption: String) -> Unit,
+    onShareToChat: (conv: ChatConversation, summary: String) -> Unit,
+    onExternalShare: () -> Unit
+) {
+    var shareCaption by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .stretchOverscroll()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Chia sẻ bài viết",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            // Lựa chọn chính: Chia sẻ về trang cá nhân
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Chia sẻ về trang cá nhân",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Lưu và hiển thị bài viết này trong mục Đã chia sẻ",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = shareCaption,
+                        onValueChange = { shareCaption = it },
+                        placeholder = { Text("Viết đôi dòng cảm nghĩ (tuỳ chọn)...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Button(
+                        onClick = { onShareToProfile(shareCaption) },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Chia sẻ ngay về trang cá nhân")
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Text(
+                text = "Gửi nhanh vào cuộc Trò chuyện trên Latte:",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            LazyRow(
+                modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(conversations) { conv ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                val summary = "📌 Chia sẻ bài viết của ${post.author.displayName}: "${post.text.take(80)}""
+                                onShareToChat(conv, summary)
+                            }
+                            .padding(8.dp)
+                    ) {
+                        UserAvatar(user = conv.partner, size = 52.dp, showOnlineBadge = true)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = conv.partner.displayName,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            FilledTonalButton(
+                onClick = onExternalShare,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(50)
+            ) {
+                Icon(Icons.Outlined.Share, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Chia sẻ qua ứng dụng khác (Messenger, Gmail, Copy...)")
+            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

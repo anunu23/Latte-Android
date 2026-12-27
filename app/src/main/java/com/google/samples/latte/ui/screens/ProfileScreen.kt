@@ -1,0 +1,987 @@
+package com.google.samples.latte.ui.screens
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.Cake
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Interests
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.google.samples.latte.model.ChatConversation
+import com.google.samples.latte.model.FeedPost
+import com.google.samples.latte.model.MusicTrack
+import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.ui.components.ImageViewerDialog
+import com.google.samples.latte.ui.components.UserAvatar
+import com.google.samples.latte.ui.components.ViewerImageItem
+import com.google.samples.latte.ui.theme.expressivePressScale
+import com.google.samples.latte.ui.theme.stretchOverscroll
+
+private enum class ProfilePostFilter(val label: String) {
+    ALL("Tất cả"),
+    ORIGINAL("Đã đăng"),
+    SHARED("Đã chia sẻ")
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ProfileScreen(
+    profileUser: UserProfile,
+    currentUser: UserProfile,
+    allPosts: List<FeedPost>,
+    conversations: List<ChatConversation>,
+    activeTrackVideoId: String?,
+    isActiveTrackPlaying: Boolean,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onMessageUser: (UserProfile) -> Unit,
+    onUpdateProfile: (
+        displayName: String,
+        bio: String,
+        hometown: String,
+        birthDate: String,
+        hobbies: List<String>,
+        avatarUrl: String,
+        coverUrl: String
+    ) -> Unit,
+    onToggleLike: (String) -> Unit,
+    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
+    onShareToProfile: (post: FeedPost, caption: String) -> Unit,
+    onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
+    onIncrementExternalShare: (String) -> Unit,
+    onPlayAttachedTrack: (MusicTrack) -> Unit,
+    onOpenUserProfile: (UserProfile) -> Unit
+) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val isOwnProfile = profileUser.uid == currentUser.uid
+
+    var selectedFilter by remember(profileUser.uid) { mutableStateOf(ProfilePostFilter.ALL) }
+    var showEditSheet by remember { mutableStateOf(false) }
+    var activeCommentPostId by remember { mutableStateOf<String?>(null) }
+    var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
+    var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
+
+    val coverPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && isOwnProfile) {
+            onUpdateProfile(
+                profileUser.displayName,
+                profileUser.bio,
+                profileUser.hometown,
+                profileUser.birthDate,
+                profileUser.hobbies,
+                profileUser.avatarUrl,
+                uri.toString()
+            )
+        }
+    }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && isOwnProfile) {
+            onUpdateProfile(
+                profileUser.displayName,
+                profileUser.bio,
+                profileUser.hometown,
+                profileUser.birthDate,
+                profileUser.hobbies,
+                uri.toString(),
+                profileUser.coverUrl
+            )
+        }
+    }
+
+    val originalPosts = remember(allPosts, profileUser.uid) {
+        allPosts.filter { it.sharedBy == null && it.author.uid == profileUser.uid }
+    }
+    val sharedPosts = remember(allPosts, profileUser.uid) {
+        allPosts.filter { it.sharedBy?.uid == profileUser.uid }
+    }
+    val displayedPosts = remember(originalPosts, sharedPosts, selectedFilter) {
+        when (selectedFilter) {
+            ProfilePostFilter.ALL -> (originalPosts + sharedPosts).sortedByDescending {
+                it.sharedAtEpochMs ?: it.createdAtEpochMs
+            }
+            ProfilePostFilter.ORIGINAL -> originalPosts
+            ProfilePostFilter.SHARED -> sharedPosts
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .stretchOverscroll(),
+            contentPadding = PaddingValues(bottom = 32.dp)
+        ) {
+            // 1. Ảnh bìa + Avatar chồng biên + Nút điều hướng
+            item(key = "profile_header", contentType = "header") {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Ảnh bìa (edge-to-edge sau thanh trạng thái)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.primaryContainer,
+                                            MaterialTheme.colorScheme.secondaryContainer,
+                                            MaterialTheme.colorScheme.tertiaryContainer
+                                        )
+                                    )
+                                )
+                                .clickable(enabled = profileUser.coverUrl.isNotBlank()) {
+                                    activeImageViewer = listOf(
+                                        ViewerImageItem(
+                                            url = profileUser.coverUrl,
+                                            senderName = profileUser.displayName,
+                                            subtitle = "Ảnh bìa"
+                                        )
+                                    ) to 0
+                                }
+                        ) {
+                            if (profileUser.coverUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = profileUser.coverUrl,
+                                    contentDescription = "Ảnh bìa của ${profileUser.displayName}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            // Lớp phủ tối nhẹ để các nút góc trên luôn dễ nhìn
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(92.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.Black.copy(alpha = 0.48f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+
+                            // Hàng nút trên cùng: Quay lại & Cài đặt (nếu là trang cá nhân của mình)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onBack()
+                                    },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.38f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Quay lại",
+                                        tint = Color.White
+                                    )
+                                }
+
+                                if (isOwnProfile) {
+                                    IconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenSettings()
+                                        },
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.38f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = "Cài đặt",
+                                            tint = Color.White
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isOwnProfile) {
+                                Surface(
+                                    onClick = {
+                                        coverPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    color = Color.Black.copy(alpha = 0.48f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CameraAlt,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Đổi ảnh bìa",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Hàng chứa nút Chỉnh sửa / Nhắn tin bên phải (nhường chỗ bên trái cho avatar chồng biên)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 122.dp, end = 16.dp, top = 10.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isOwnProfile) {
+                                FilledTonalButton(
+                                    onClick = { showEditSheet = true },
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Chỉnh sửa")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onMessageUser(profileUser) },
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Nhắn tin")
+                                }
+                            }
+                        }
+                    }
+
+                    // Avatar chồng lên cạnh dưới bên trái của ảnh bìa
+                    Box(
+                        modifier = Modifier
+                            .offset(x = 16.dp, y = 152.dp)
+                            .size(96.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(4.dp)
+                                .clickable {
+                                    val avUrl = profileUser.avatarUrl.ifBlank {
+                                        "https://i.pravatar.cc/200?u=${profileUser.uid}"
+                                    }
+                                    activeImageViewer = listOf(
+                                        ViewerImageItem(
+                                            url = avUrl,
+                                            senderName = profileUser.displayName,
+                                            subtitle = "Ảnh đại diện"
+                                        )
+                                    ) to 0
+                                }
+                        ) {
+                            UserAvatar(
+                                user = profileUser,
+                                size = 88.dp,
+                                showOnlineBadge = true
+                            )
+                        }
+                        if (isOwnProfile) {
+                            Surface(
+                                onClick = {
+                                    avatarPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                tonalElevation = 2.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .offset(x = (-2).dp, y = (-2).dp)
+                                    .size(30.dp)
+                                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CameraAlt,
+                                        contentDescription = "Đổi ảnh đại diện",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Tên hiển thị, Email & Bio
+            item(key = "profile_identity", contentType = "identity") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 18.dp, top = 8.dp)
+                ) {
+                    Text(
+                        text = profileUser.displayName.ifBlank { "Người dùng Latte" },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (profileUser.email.isNotBlank()) {
+                        Text(
+                            text = profileUser.email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (profileUser.bio.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = profileUser.bio,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${originalPosts.size} bài đã đăng",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        Text(
+                            text = "${sharedPosts.size} bài chia sẻ",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 3. Thẻ thông tin cá nhân: Quê quán, Ngày sinh, Sở thích
+            item(key = "profile_info_card", contentType = "info") {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Thông tin cá nhân",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        ProfileInfoRow(
+                            icon = Icons.Rounded.LocationOn,
+                            label = "Quê quán",
+                            value = profileUser.hometown.ifBlank { "Chưa cập nhật" },
+                            isMuted = profileUser.hometown.isBlank()
+                        )
+
+                        ProfileInfoRow(
+                            icon = Icons.Rounded.Cake,
+                            label = "Ngày sinh",
+                            value = profileUser.birthDate.ifBlank { "Chưa cập nhật" },
+                            isMuted = profileUser.birthDate.isBlank()
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Interests,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Sở thích",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                if (profileUser.hobbies.isEmpty()) {
+                                    Text(
+                                        text = "Chưa cập nhật",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    )
+                                } else {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        profileUser.hobbies.forEach { hobby ->
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                                            ) {
+                                                Text(
+                                                    text = hobby,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Thanh chuyển lọc: Tất cả / Đã đăng / Đã chia sẻ
+            item(key = "profile_filter_tabs", contentType = "tabs") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProfilePostFilter.entries.forEach { filter ->
+                        val selected = selectedFilter == filter
+                        val tabInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedFilter = filter
+                            },
+                            interactionSource = tabInteraction,
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .expressivePressScale(tabInteraction, pressedScale = 0.94f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = filter.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            // 5. Danh sách bài đã đăng & chia sẻ (tái sử dụng FeedPostCard giống hệt Bảng tin)
+            if (displayedPosts.isEmpty()) {
+                item(key = "profile_empty_posts", contentType = "empty") {
+                    Card(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (selectedFilter == ProfilePostFilter.SHARED) {
+                                    Icons.Rounded.FavoriteBorder
+                                } else {
+                                    Icons.Rounded.Person
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Text(
+                                text = when (selectedFilter) {
+                                    ProfilePostFilter.ALL -> "Chưa có bài viết hay chia sẻ nào."
+                                    ProfilePostFilter.ORIGINAL -> "Chưa có bài viết nào được đăng."
+                                    ProfilePostFilter.SHARED -> "Chưa có bài viết nào được chia sẻ về trang cá nhân."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(
+                    items = displayedPosts,
+                    key = { it.id },
+                    contentType = { "post" }
+                ) { post ->
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .animateItem()
+                    ) {
+                        FeedPostCard(
+                            post = post,
+                            isLiked = currentUser.uid in post.likedByUids,
+                            activeTrackVideoId = activeTrackVideoId,
+                            isActiveTrackPlaying = isActiveTrackPlaying,
+                            onLikeClick = { onToggleLike(post.id) },
+                            onCommentClick = { activeCommentPostId = post.id },
+                            onShareClick = { activeSharePost = post },
+                            onPlayTrack = onPlayAttachedTrack,
+                            onOpenUserProfile = { target ->
+                                if (target.uid != profileUser.uid) {
+                                    onOpenUserProfile(target)
+                                }
+                            },
+                            onOpenImage = { urls, index, authorName, timeLabel ->
+                                val items = urls.map { url ->
+                                    ViewerImageItem(
+                                        url = url,
+                                        senderName = authorName,
+                                        subtitle = timeLabel
+                                    )
+                                }
+                                activeImageViewer = items to index
+                            }
+                        )
+                    }
+                }
+            }
+
+            item(key = "profile_nav_spacer") {
+                Spacer(modifier = Modifier.navigationBarsPadding())
+            }
+        }
+    }
+
+    // Trình xem ảnh toàn màn hình (ảnh bìa, ảnh đại diện, ảnh bài viết)
+    activeImageViewer?.let { (items, startIndex) ->
+        ImageViewerDialog(
+            items = items,
+            initialIndex = startIndex,
+            onDismiss = { activeImageViewer = null }
+        )
+    }
+
+    // BottomSheet Bình luận tái sử dụng từ FeedScreen
+    val commentTargetPost = allPosts.find { it.id == activeCommentPostId }
+    if (commentTargetPost != null) {
+        CommentsModalSheet(
+            post = commentTargetPost,
+            onDismiss = { activeCommentPostId = null },
+            onSendComment = { text, parentCommentId, replyToName ->
+                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName)
+            }
+        )
+    }
+
+    // BottomSheet Chia sẻ tái sử dụng từ FeedScreen
+    activeSharePost?.let { targetPost ->
+        SharePostModalSheet(
+            post = targetPost,
+            conversations = conversations,
+            onDismiss = { activeSharePost = null },
+            onShareToProfile = { caption ->
+                onShareToProfile(targetPost, caption)
+                activeSharePost = null
+            },
+            onShareToChat = { conv, summary ->
+                onShareToChat(targetPost.id, conv, summary, targetPost.attachedTrack)
+                activeSharePost = null
+            },
+            onExternalShare = {
+                onIncrementExternalShare(targetPost.id)
+                val shareText = buildString {
+                    append("${targetPost.author.displayName} trên Latte:\n")
+                    if (targetPost.text.isNotBlank()) append(targetPost.text).append("\n")
+                    targetPost.attachedTrack?.let { append("🎧 Nghe nhạc: ${it.originalUrl}") }
+                }
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Chia sẻ bài viết qua"))
+                activeSharePost = null
+            }
+        )
+    }
+
+    // BottomSheet Chỉnh sửa thông tin cá nhân
+    if (showEditSheet && isOwnProfile) {
+        EditProfileModalSheet(
+            user = profileUser,
+            onDismiss = { showEditSheet = false },
+            onSave = { name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl ->
+                onUpdateProfile(name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl)
+                showEditSheet = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfileInfoRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    isMuted: Boolean = false
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isMuted) FontWeight.Normal else FontWeight.Medium,
+                color = if (isMuted) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun EditProfileModalSheet(
+    user: UserProfile,
+    onDismiss: () -> Unit,
+    onSave: (
+        displayName: String,
+        bio: String,
+        hometown: String,
+        birthDate: String,
+        hobbies: List<String>,
+        avatarUrl: String,
+        coverUrl: String
+    ) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var displayName by remember { mutableStateOf(user.displayName) }
+    var bio by remember { mutableStateOf(user.bio) }
+    var hometown by remember { mutableStateOf(user.hometown) }
+    var birthDate by remember { mutableStateOf(user.birthDate) }
+    var hobbiesInput by remember { mutableStateOf(user.hobbies.joinToString(", ")) }
+    var avatarUrl by remember { mutableStateOf(user.avatarUrl) }
+    var coverUrl by remember { mutableStateOf(user.coverUrl) }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> uri?.let { avatarUrl = it.toString() } }
+
+    val coverPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> uri?.let { coverUrl = it.toString() } }
+
+    val parsedHobbies = remember(hobbiesInput) {
+        hobbiesInput.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .stretchOverscroll()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Chỉnh sửa trang cá nhân",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Đóng")
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        avatarPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Đổi avatar")
+                }
+                FilledTonalButton(
+                    onClick = {
+                        coverPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Đổi ảnh bìa")
+                }
+            }
+
+            OutlinedTextField(
+                value = displayName,
+                onValueChange = { displayName = it },
+                label = { Text("Tên hiển thị") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = bio,
+                onValueChange = { bio = it },
+                label = { Text("Tiểu sử ngắn") },
+                minLines = 2,
+                maxLines = 3,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = hometown,
+                onValueChange = { hometown = it },
+                label = { Text("Quê quán") },
+                placeholder = { Text("VD: Hà Nội, Việt Nam") },
+                leadingIcon = { Icon(Icons.Rounded.LocationOn, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = birthDate,
+                onValueChange = { birthDate = it },
+                label = { Text("Ngày tháng năm sinh") },
+                placeholder = { Text("DD/MM/YYYY") },
+                leadingIcon = { Icon(Icons.Rounded.Cake, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = hobbiesInput,
+                onValueChange = { hobbiesInput = it },
+                label = { Text("Sở thích (ngăn cách bằng dấu phẩy)") },
+                placeholder = { Text("VD: Lofi, Cà phê, Chụp ảnh") },
+                leadingIcon = { Icon(Icons.Rounded.Interests, contentDescription = null) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (parsedHobbies.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    parsedHobbies.forEach { h ->
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = h,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    onSave(displayName, bio, hometown, birthDate, parsedHobbies, avatarUrl, coverUrl)
+                },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Lưu thay đổi")
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+    }
+}

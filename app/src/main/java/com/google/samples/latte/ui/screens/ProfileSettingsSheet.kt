@@ -14,18 +14,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,22 +36,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.google.samples.latte.model.UserProfile
-import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.ui.theme.stretchOverscroll
-import com.google.samples.latte.util.RefreshRateInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileSettingsSheet(
-    user: UserProfile,
+    notificationsEnabled: Boolean,
     useDynamicColor: Boolean,
     darkThemeOverride: Boolean?,
-    refreshRateInfo: RefreshRateInfo,
-    onToggleAutoHighHz: (Boolean) -> Unit,
+    onToggleNotifications: (Boolean) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
-    onTestIncomingNotification: () -> Unit = {},
     onChangeDarkTheme: (Boolean?) -> Unit,
+    onTestIncomingNotification: () -> Unit = {},
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -61,41 +60,43 @@ fun ProfileSettingsSheet(
                 .fillMaxWidth()
                 .stretchOverscroll()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 12.dp),
+                .padding(horizontal = 22.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                UserAvatar(user = user, size = 60.dp, showOnlineBadge = true)
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = user.displayName,
+                        text = "Cài đặt",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = user.email,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Text(
-                        text = "${refreshRateInfo.activeHzRounded} Hz",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Đóng cài đặt",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
             HorizontalDivider()
 
-            // TÍNH NĂNG MỚI: Nhận diện & Áp dụng Tần số quét màn hình tự động
+            // 1. Bật / Tắt thông báo tin nhắn
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -106,21 +107,32 @@ fun ProfileSettingsSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        Icons.Rounded.Speed,
+                        imageVector = if (notificationsEnabled) {
+                            Icons.Rounded.NotificationsActive
+                        } else {
+                            Icons.Rounded.NotificationsOff
+                        },
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (notificationsEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(24.dp)
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Tự động tối ưu tần số quét (${refreshRateInfo.maxHzRounded}Hz)",
+                            text = "Thông báo tin nhắn",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
-                        val supportedStr = refreshRateInfo.supportedHzList.joinToString(" / ") { "${it}Hz" }
                         Text(
-                            text = "Đang chạy: ${refreshRateInfo.activeHzRounded}Hz • Hỗ trợ: $supportedStr",
+                            text = if (notificationsEnabled) {
+                                "Đang bật banner & trả lời nhanh trên thanh thông báo"
+                            } else {
+                                "Đã tắt thông báo khi có tin nhắn mới đến"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -128,11 +140,12 @@ fun ProfileSettingsSheet(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Switch(
-                    checked = refreshRateInfo.autoHighRateEnabled,
-                    onCheckedChange = onToggleAutoHighHz
+                    checked = notificationsEnabled,
+                    onCheckedChange = onToggleNotifications
                 )
             }
 
+            // 2. Material You (Màu động Android 12+)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -142,23 +155,49 @@ fun ProfileSettingsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Palette, contentDescription = null)
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text("Material You (Màu động Android 12+)", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Đồng bộ màu ứng dụng theo hình nền Pixel/Android",
+                            text = "Material You (Màu động)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Đồng bộ màu ứng dụng theo hình nền Android 12+",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Switch(checked = useDynamicColor, onCheckedChange = onToggleDynamicColor)
+                Switch(
+                    checked = useDynamicColor,
+                    onCheckedChange = onToggleDynamicColor
+                )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Chế độ giao diện:", style = MaterialTheme.typography.labelLarge)
+            // 3. Giao diện sáng / tối / theo hệ thống
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Giao diện sáng / tối",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = darkThemeOverride == null,

@@ -13,10 +13,13 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import androidx.compose.runtime.DisposableEffect
+import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.notification.MessageNotificationHelper
 import com.google.samples.latte.service.MusicPlaybackService
 import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -32,7 +35,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.google.samples.latte.ui.theme.CrispOutEasing
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
@@ -58,6 +63,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -68,6 +74,7 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -110,6 +117,7 @@ import com.google.samples.latte.ui.screens.AuthScreen
 import com.google.samples.latte.ui.screens.ChatScreen
 import com.google.samples.latte.ui.screens.ConnectScreen
 import com.google.samples.latte.ui.screens.FeedScreen
+import com.google.samples.latte.ui.screens.ProfileScreen
 import com.google.samples.latte.ui.screens.ProfileSettingsSheet
 import com.google.samples.latte.ui.theme.GoogleWindowTransitions
 import com.google.samples.latte.ui.theme.LatteTheme
@@ -248,7 +256,7 @@ fun LatteAppRoot(
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
     val useDynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
     val darkOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
-    val refreshRateInfo by vm.refreshRateState.collectAsStateWithLifecycle()
+    val notificationsEnabled by vm.notificationsEnabled.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val motion = LocalMotionProfile.current
@@ -350,7 +358,12 @@ fun LatteAppRoot(
         } else {
             var currentTab by rememberSaveable { mutableStateOf(MainTab.FEED) }
             var activeChatConvId by rememberSaveable { mutableStateOf<String?>(null) }
-            var showProfileSheet by remember { mutableStateOf(false) }
+            var showSettingsSheet by remember { mutableStateOf(false) }
+            var viewingProfileUid by rememberSaveable { mutableStateOf<String?>(null) }
+            var retainedProfileUid by remember { mutableStateOf<String?>(null) }
+            val profileProgress = remember { Animatable(if (viewingProfileUid != null) 1f else 0f, visibilityThreshold = 0.002f) }
+            var profileAnimJob by remember { mutableStateOf<Job?>(null) }
+            var isProfilePredictiveBack by remember { mutableStateOf(false) }
             var openChatMusicSheetTrigger by remember { mutableStateOf(false) }
 
             val activeChatConv = remember(conversations, activeChatConvId) {
@@ -439,6 +452,8 @@ fun LatteAppRoot(
                 val targetId = pendingOpenConvId ?: return@LaunchedEffect
                 val targetConv = conversations.find { it.id == targetId }
                 if (targetConv != null) {
+                    viewingProfileUid = null
+                    retainedProfileUid = null
                     activeChatConvId = targetConv.id
                     vm.repository.markConversationRead(targetConv.id)
                     MessageNotificationHelper.cancelForConversation(context, targetConv.id)
@@ -447,6 +462,42 @@ fun LatteAppRoot(
                 }
             }
 
+            val openProfile: (UserProfile) -> Unit = { user ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                retainedProfileUid = user.uid
+                viewingProfileUid = user.uid
+                isProfilePredictiveBack = false
+                profileAnimJob?.cancel()
+                profileAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    if (profileProgress.value <= 0.05f) profileProgress.snapTo(0f)
+                    profileProgress.animateTo(1f, motion.drillInSpec())
+                }
+            }
+
+            val closeProfile: () -> Unit = {
+                isProfilePredictiveBack = false
+                viewingProfileUid = null
+                profileAnimJob?.cancel()
+                profileAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    profileProgress.animateTo(0f, motion.drillOutSpec())
+                    retainedProfileUid = null
+                }
+            }
+
+            PredictiveBackHandler(enabled = viewingProfileUid != null && !showSettingsSheet) { progress: Flow<BackEventCompat> ->
+                try {
+                    progress.collect { backEvent ->
+                        isProfilePredictiveBack = true
+                        profileProgress.snapTo((1f - backEvent.progress * 0.65f).coerceIn(0.35f, 1f))
+                    }
+                    closeProfile()
+                } catch (_: CancellationException) {
+                    isProfilePredictiveBack = false
+                    profileProgress.animateTo(1f, motion.drillInSpec())
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = {
@@ -560,28 +611,30 @@ fun LatteAppRoot(
                                         actions = {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(end = 14.dp)
+                                                modifier = Modifier.padding(end = 12.dp)
                                             ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(50),
-                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                                    modifier = Modifier
-                                                        .padding(end = 8.dp)
-                                                        .clickable { showProfileSheet = true }
+                                                IconButton(
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        showSettingsSheet = true
+                                                    },
+                                                    modifier = Modifier.size(38.dp)
                                                 ) {
-                                                    Text(
-                                                        text = "${refreshRateInfo.activeHzRounded}Hz",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Settings,
+                                                        contentDescription = "Cài đặt",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(23.dp)
                                                     )
                                                 }
+                                                Spacer(modifier = Modifier.width(6.dp))
                                                 UserAvatar(
                                                     user = loggedInUser,
                                                     size = 36.dp,
                                                     showOnlineBadge = true,
-                                                    modifier = Modifier.clickable { showProfileSheet = true }
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .clickable { openProfile(loggedInUser) }
                                                 )
                                             }
                                         }
@@ -688,12 +741,16 @@ fun LatteAppRoot(
                                 onCreatePost = { text, imgs, yt -> vm.publishPost(text, imgs, yt) },
                                 onToggleLike = { postId -> vm.toggleLike(postId) },
                                 onAddComment = { postId, text, parentId, replyTo -> vm.commentOnPost(postId, text, parentId, replyTo) },
+                                onShareToProfile = { post, caption ->
+                                    vm.sharePostToProfile(post, caption)
+                                },
                                 onShareToChat = { postId, conv, summary, track ->
                                     vm.sharePostToChat(postId, conv, summary, track)
                                 },
                                 onIncrementExternalShare = { postId ->
                                     vm.repository.incrementShareCount(postId)
                                 },
+                                onOpenUserProfile = { user -> openProfile(user) },
                                 activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
                                 isActiveTrackPlaying = activeSyncState?.isPlaying == true,
                                 onPlayAttachedTrack = { track ->
@@ -884,26 +941,84 @@ fun LatteAppRoot(
                 }
             }
 
-            if (showProfileSheet) {
+            val activeProfileUid = viewingProfileUid ?: retainedProfileUid
+            val activeProfileUser = remember(activeProfileUid, loggedInUser, posts, conversations, listeningBoxes) {
+                activeProfileUid?.let { uid ->
+                    if (uid == loggedInUser.uid) loggedInUser else vm.resolveUserProfile(uid)
+                }
+            }
+
+            if (activeProfileUser != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(10f)
+                        .graphicsLayer {
+                            val p = profileProgress.value
+                            val inv = 1f - p
+                            translationX = if (isProfilePredictiveBack) {
+                                size.width * inv * 0.42f
+                            } else {
+                                size.width * 0.22f * inv
+                            }
+                            val s = if (isProfilePredictiveBack) 0.945f + 0.055f * p else 1f
+                            scaleX = s
+                            scaleY = s
+                            alpha = (0.85f + 0.15f * p).coerceIn(0f, 1f)
+                        }
+                ) {
+                    ProfileScreen(
+                        profileUser = activeProfileUser,
+                        currentUser = loggedInUser,
+                        allPosts = posts,
+                        conversations = conversations,
+                        activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
+                        isActiveTrackPlaying = activeSyncState?.isPlaying == true,
+                        onBack = closeProfile,
+                        onOpenSettings = { showSettingsSheet = true },
+                        onMessageUser = { targetUser ->
+                            val conv = vm.repository.startOrOpenDirectChat(targetUser)
+                            closeProfile()
+                            activeChatConvId = conv.id
+                            switchToTab(MainTab.CHAT)
+                        },
+                        onUpdateProfile = { name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl ->
+                            vm.updateProfile(name, bio, hometown, birthDate, hobbies, avatarUrl, coverUrl)
+                        },
+                        onToggleLike = { postId -> vm.toggleLike(postId) },
+                        onAddComment = { postId, text, parentId, replyTo ->
+                            vm.commentOnPost(postId, text, parentId, replyTo)
+                        },
+                        onShareToProfile = { post, caption ->
+                            vm.sharePostToProfile(post, caption)
+                        },
+                        onShareToChat = { postId, conv, summary, track ->
+                            vm.sharePostToChat(postId, conv, summary, track)
+                        },
+                        onIncrementExternalShare = { postId ->
+                            vm.repository.incrementShareCount(postId)
+                        },
+                        onPlayAttachedTrack = { track ->
+                            vm.togglePostTrack(track, "Trang cá nhân • ${track.artist}")
+                        },
+                        onOpenUserProfile = { target -> openProfile(target) }
+                    )
+                }
+            }
+            } // đóng Box bao ngoài Scaffold + ProfileScreen toàn màn hình
+
+            if (showSettingsSheet) {
                 ProfileSettingsSheet(
-                    user = loggedInUser,
+                    notificationsEnabled = notificationsEnabled,
                     useDynamicColor = useDynamicColor,
                     darkThemeOverride = darkOverride,
-                    refreshRateInfo = refreshRateInfo,
-                    onToggleAutoHighHz = { enabled ->
-                        if (activity != null) {
-                            DisplayRefreshRateManager.setAutoHighRefreshRate(activity, enabled)
-                            val hzNow = DisplayRefreshRateManager.state.value.activeHzRounded
-                            vm.showMessage(
-                                if (enabled) "Đã bật tự động tối ưu tần số quét cao ($hzNow Hz)"
-                                else "Đã chuyển về tần số quét mặc định của hệ thống"
-                            )
-                        }
-                    },
+                    onToggleNotifications = { enabled -> vm.toggleNotifications(enabled) },
                     onToggleDynamicColor = { vm.toggleDynamicColor(it) },
                     onTestIncomingNotification = {
-                        showProfileSheet = false
-                        if (!MessageNotificationHelper.hasNotificationPermission(context)) {
+                        showSettingsSheet = false
+                        if (!notificationsEnabled) {
+                            vm.showMessage("Bạn đang tắt Thông báo tin nhắn — hãy bật lại trong Cài đặt để thử!")
+                        } else if (!MessageNotificationHelper.hasNotificationPermission(context)) {
                             vm.showMessage("Bạn hãy cấp quyền Thông báo cho Latte trong Cài đặt ứng dụng để thấy banner!")
                         } else {
                             vm.showMessage("Tin nhắn mẫu sẽ đến sau 3 giây — bạn có thể về màn hình chính để thử!")
@@ -912,10 +1027,12 @@ fun LatteAppRoot(
                     },
                     onChangeDarkTheme = { vm.setDarkThemeOverride(it) },
                     onSignOut = {
-                        showProfileSheet = false
+                        showSettingsSheet = false
+                        viewingProfileUid = null
+                        retainedProfileUid = null
                         vm.signOut(context)
                     },
-                    onDismiss = { showProfileSheet = false }
+                    onDismiss = { showSettingsSheet = false }
                 )
             }
         }

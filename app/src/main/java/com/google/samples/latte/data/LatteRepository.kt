@@ -40,7 +40,11 @@ class LatteRepository(context: Context) {
         displayName = "Lan Anh",
         email = "lananh.music@gmail.com",
         avatarUrl = "https://i.pravatar.cc/250?img=47",
+        coverUrl = "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=1200",
         bio = "Nghiện Indie Việt & Lofi đêm mưa 🌧️",
+        hometown = "Hà Nội, Việt Nam",
+        birthDate = "12/04/2000",
+        hobbies = listOf("Indie Việt", "Lofi", "Đi dạo phố đêm", "Cà phê sữa"),
         isOnline = true,
         nowListeningTitle = "Lạ Lùng - Vũ."
     )
@@ -49,7 +53,11 @@ class LatteRepository(context: Context) {
         displayName = "Hoàng Nam",
         email = "nam.dev@gmail.com",
         avatarUrl = "https://i.pravatar.cc/250?img=12",
+        coverUrl = "https://images.unsplash.com/photo-1498050108023-c5249f4df085?w=1200",
         bio = "Code đêm cùng YouTube Music 🎧",
+        hometown = "Đà Nẵng, Việt Nam",
+        birthDate = "28/09/1999",
+        hobbies = listOf("Lập trình", "Synthwave", "Chơi game", "Đọc sách"),
         isOnline = true,
         nowListeningTitle = "lofi hip hop radio"
     )
@@ -58,7 +66,11 @@ class LatteRepository(context: Context) {
         displayName = "Thảo Vy",
         email = "thaovy.art@gmail.com",
         avatarUrl = "https://i.pravatar.cc/250?img=32",
+        coverUrl = "https://images.unsplash.com/photo-1507838153414-b4b713384a76?w=1200",
         bio = "Acoustic & Chill Vibes ☕",
+        hometown = "TP. Hồ Chí Minh, Việt Nam",
+        birthDate = "05/11/2002",
+        hobbies = listOf("Acoustic", "Vẽ tranh", "Du lịch", "Matcha Latte"),
         isOnline = true
     )
     private val userQuocanh = UserProfile(
@@ -66,7 +78,11 @@ class LatteRepository(context: Context) {
         displayName = "Quốc Anh",
         email = "quocanh.hn@gmail.com",
         avatarUrl = "https://i.pravatar.cc/250?img=59",
+        coverUrl = "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200",
         bio = "Thích chia sẻ playlist hay mỗi tối",
+        hometown = "Hải Phòng, Việt Nam",
+        birthDate = "19/02/2001",
+        hobbies = listOf("Jazz", "Piano", "Xem phim", "Nhiếp ảnh"),
         isOnline = false
     )
 
@@ -467,6 +483,69 @@ class LatteRepository(context: Context) {
         _posts.update { current ->
             current.sortedByDescending { it.createdAtEpochMs }.toList()
         }
+    }
+
+    fun getUserProfile(uid: String): UserProfile? {
+        val sampleUsers = listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)
+        sampleUsers.find { it.uid == uid }?.let { return it }
+        _posts.value.forEach { post ->
+            if (post.author.uid == uid) return post.author
+            if (post.sharedBy?.uid == uid) return post.sharedBy
+            post.comments.find { it.author.uid == uid }?.let { return it.author }
+        }
+        _conversations.value.find { it.partner.uid == uid }?.let { return it.partner }
+        _listeningBoxes.value.forEach { box ->
+            if (box.host.uid == uid) return box.host
+            if (box.guest?.uid == uid) return box.guest
+        }
+        return null
+    }
+
+    fun syncAuthorProfile(updatedUser: UserProfile) {
+        _posts.update { list ->
+            list.map { post ->
+                val newAuthor = if (post.author.uid == updatedUser.uid) updatedUser else post.author
+                val newSharedBy = if (post.sharedBy?.uid == updatedUser.uid) updatedUser else post.sharedBy
+                val newComments = post.comments.map { c ->
+                    if (c.author.uid == updatedUser.uid) c.copy(author = updatedUser) else c
+                }
+                post.copy(author = newAuthor, sharedBy = newSharedBy, comments = newComments)
+            }
+        }
+        _listeningBoxes.update { list ->
+            list.map { box ->
+                box.copy(
+                    host = if (box.host.uid == updatedUser.uid) updatedUser else box.host,
+                    guest = if (box.guest?.uid == updatedUser.uid) updatedUser else box.guest
+                )
+            }
+        }
+    }
+
+    fun sharePostToProfile(originalPost: FeedPost, sharer: UserProfile, caption: String): FeedPost {
+        val now = System.currentTimeMillis()
+        // Giữ thông tin bài gốc kể cả khi người dùng chia sẻ lại một bài đã được chia sẻ trước đó
+        val sharedEntry = FeedPost(
+            id = "share_${UUID.randomUUID().toString().take(8)}",
+            author = originalPost.author,
+            text = originalPost.text,
+            imageUrls = originalPost.imageUrls,
+            attachedTrack = originalPost.attachedTrack,
+            likedByUids = emptyList(),
+            comments = emptyList(),
+            shareCount = 0,
+            createdAtEpochMs = now,
+            sharedBy = sharer,
+            shareCaption = caption.trim(),
+            sharedAtEpochMs = now
+        )
+        _posts.update { current ->
+            val bumped = current.map { post ->
+                if (post.id == originalPost.id) post.copy(shareCount = post.shareCount + 1) else post
+            }
+            listOf(sharedEntry) + bumped
+        }
+        return sharedEntry
     }
 
     // ================= CHAT & SYNCED MUSIC ACTIONS =================

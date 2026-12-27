@@ -114,11 +114,38 @@ class AuthRepository {
             displayName = cleanName,
             email = cleanEmail,
             avatarUrl = "https://i.pravatar.cc/250?u=$cleanEmail",
+            coverUrl = "https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?w=1200",
             bio = "Đang kết nối âm nhạc trên Latte ✨",
+            hometown = "Hà Nội, Việt Nam",
+            birthDate = "15/08/2001",
+            hobbies = listOf("Nghe nhạc Lofi", "Cà phê", "Chụp ảnh"),
             isOnline = true
         )
         _currentUser.value = profile
         return profile
+    }
+
+    fun updateCurrentUserProfile(
+        displayName: String,
+        bio: String,
+        hometown: String,
+        birthDate: String,
+        hobbies: List<String>,
+        avatarUrl: String,
+        coverUrl: String
+    ): UserProfile? {
+        val current = _currentUser.value ?: return null
+        val updated = current.copy(
+            displayName = displayName.trim().ifBlank { current.displayName },
+            bio = bio.trim(),
+            hometown = hometown.trim(),
+            birthDate = birthDate.trim(),
+            hobbies = hobbies.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            avatarUrl = avatarUrl.ifBlank { current.avatarUrl },
+            coverUrl = coverUrl
+        )
+        _currentUser.value = updated
+        return updated
     }
 
     suspend fun signOut(context: Context) {

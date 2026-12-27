@@ -31,6 +31,9 @@ class LatteApp : Application(), ImageLoaderFactory {
     @Volatile
     var visibleConversationId: String? = null
 
+    @Volatile
+    var notificationsEnabled: Boolean = true
+
     override fun onCreate() {
         super.onCreate()
         isFirebaseConfigured = try {
@@ -50,7 +53,7 @@ class LatteApp : Application(), ImageLoaderFactory {
                 email = ""
             )
             val isViewingSameChat = isAppInForeground && visibleConversationId == conversation.id
-            if (!isViewingSameChat && message.sender.uid != selfUser.uid) {
+            if (notificationsEnabled && !isViewingSameChat && message.sender.uid != selfUser.uid) {
                 val recent = repository.getRecentMessages(conversation.id, limit = 5)
                 MessageNotificationHelper.showIncomingMessageNotification(
                     context = this,

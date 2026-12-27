@@ -9,6 +9,7 @@ import com.google.samples.latte.LatteApp
 import com.google.samples.latte.data.AuthRepository
 import com.google.samples.latte.data.LatteRepository
 import com.google.samples.latte.model.ChatConversation
+import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicTrack
@@ -50,6 +51,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _darkThemeOverride = MutableStateFlow<Boolean?>(null)
     val darkThemeOverride: StateFlow<Boolean?> = _darkThemeOverride.asStateFlow()
 
+    private val _notificationsEnabled = MutableStateFlow(true)
+    val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
+
     val refreshRateState = DisplayRefreshRateManager.state
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
@@ -82,6 +86,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDarkThemeOverride(dark: Boolean?) {
         _darkThemeOverride.value = dark
+    }
+
+    fun toggleNotifications(enabled: Boolean) {
+        _notificationsEnabled.value = enabled
+        latteApp.notificationsEnabled = enabled
+        _snackbarMessage.value = if (enabled) {
+            "Đã bật thông báo tin nhắn"
+        } else {
+            "Đã tắt thông báo tin nhắn"
+        }
+    }
+
+    fun updateProfile(
+        displayName: String,
+        bio: String,
+        hometown: String,
+        birthDate: String,
+        hobbies: List<String>,
+        avatarUrl: String,
+        coverUrl: String
+    ) {
+        val updated = authRepository.updateCurrentUserProfile(
+            displayName = displayName,
+            bio = bio,
+            hometown = hometown,
+            birthDate = birthDate,
+            hobbies = hobbies,
+            avatarUrl = avatarUrl,
+            coverUrl = coverUrl
+        ) ?: return
+        repository.syncAuthorProfile(updated)
+        _snackbarMessage.value = "Đã cập nhật thông tin cá nhân!"
+    }
+
+    fun resolveUserProfile(uid: String): UserProfile? {
+        val me = currentUser.value
+        if (me != null && me.uid == uid) return me
+        return repository.getUserProfile(uid)
     }
 
     // AUTH
@@ -154,6 +196,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val user = currentUser.value ?: return
         repository.addComment(postId, user, text, parentCommentId, replyToName)
+    }
+
+    fun sharePostToProfile(post: FeedPost, caption: String) {
+        val user = currentUser.value ?: return
+        repository.sharePostToProfile(post, user, caption)
+        _snackbarMessage.value = "Đã chia sẻ bài viết về trang cá nhân!"
     }
 
     fun sharePostToChat(postId: String, conversation: ChatConversation, summaryText: String, track: MusicTrack?) {
