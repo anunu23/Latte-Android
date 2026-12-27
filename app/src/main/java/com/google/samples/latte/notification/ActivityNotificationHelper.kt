@@ -160,10 +160,7 @@ object ActivityNotificationHelper {
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText(
-                        val isCommentStyle = item.type == NotificationType.COMMENT ||
-                            item.type == NotificationType.COMMENT_REPLY ||
-                            item.type == NotificationType.COMMENT_MENTION
-                        if (!isCommentStyle && item.previewText.isNotBlank()) {
+                        if (item.type != NotificationType.COMMENT && item.type != NotificationType.COMMENT_REPLY && item.type != NotificationType.COMMENT_MENTION && item.previewText.isNotBlank()) {
                             "$bodyText\n\"${item.previewText.trim()}\""
                         } else {
                             bodyText
