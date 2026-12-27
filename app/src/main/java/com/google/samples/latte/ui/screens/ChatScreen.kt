@@ -397,7 +397,7 @@ private fun ConversationListView(
                     text = if (query.isBlank()) {
                         "Chưa có cuộc trò chuyện nào. Hãy sang tab Kết nối để tìm người dùng và bắt đầu nhắn tin!"
                     } else {
-                        "Không tìm thấy cuộc trò chuyện hay tin nhắn khớp "$query". Để tìm người dùng mới, hãy chuyển sang tab Kết nối."
+                        "Không tìm thấy cuộc trò chuyện hay tin nhắn khớp \"$query\". Để tìm người dùng mới, hãy chuyển sang tab Kết nối."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
