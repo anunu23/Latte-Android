@@ -117,6 +117,29 @@ data class MotionProfile(
         tween(durationMillis = drillDurationOutMs, easing = CrispOutEasing)
     }
 
+    /**
+     * Lò xo riêng cho trang cá nhân toàn màn hình: êm hơn, thoáng hơn và không bị khựng cứng khi quay lại.
+     */
+    fun profileEnterSpec(): AnimationSpec<Float> = if (isHighRefresh) {
+        spring(
+            dampingRatio = 0.90f,
+            stiffness = if (isUltraRefresh) 460f else 410f,
+            visibilityThreshold = 0.001f
+        )
+    } else {
+        tween(durationMillis = 275, easing = EmphasizedDecelerateEasing)
+    }
+
+    fun profileExitSpec(): AnimationSpec<Float> = if (isHighRefresh) {
+        spring(
+            dampingRatio = 0.94f,
+            stiffness = if (isUltraRefresh) 430f else 380f,
+            visibilityThreshold = 0.001f
+        )
+    } else {
+        tween(durationMillis = 260, easing = CrispOutEasing)
+    }
+
     fun bottomBarSpec(): AnimationSpec<Float> = if (isHighRefresh) {
         spring(
             dampingRatio = barDamping,
