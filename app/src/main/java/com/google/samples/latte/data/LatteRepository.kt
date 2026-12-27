@@ -237,6 +237,9 @@ class LatteRepository(context: Context) {
     private var seededFriendshipsLoaded = false
     private var previousMyFriends: Set<String> = emptySet()
     private val commentNotifiedUids = mutableMapOf<String, Set<String>>()
+    private val clearedBeforeByConv = mutableMapOf<String, Long>()
+    private val hiddenConversations = mutableSetOf<String>()
+    private val processedInviteIds = mutableSetOf<String>()
 
     // Raw snapshots để rehydrate khi /users cập nhật tên/avatar mới
     private var lastPostsSnapshot: DataSnapshot? = null
@@ -311,7 +314,8 @@ class LatteRepository(context: Context) {
             outgoingFriendRequests = _outgoingFriendRequests.value.mapValues { it.value.toList() },
             incomingFriendRequests = _incomingFriendRequests.value.mapValues { it.value.toList() },
             notifications = _notifications.value,
-            usersByUid = knownUsersByUid.toMap()
+            usersByUid = knownUsersByUid.toMap(),
+            clearedBeforeByConv = clearedBeforeByConv.toMap()
         )
         LocalStateStorage.saveDemoSnapshotAsync(appContext, snapshot)
     }
@@ -629,6 +633,9 @@ class LatteRepository(context: Context) {
         seededFriendshipsLoaded = false
         previousMyFriends = emptySet()
         commentNotifiedUids.clear()
+        clearedBeforeByConv.clear()
+        hiddenConversations.clear()
+        processedInviteIds.clear()
         lastPostsSnapshot = null
         lastUserConvsSnapshot = null
         lastMessageSnapshots.clear()
@@ -657,6 +664,8 @@ class LatteRepository(context: Context) {
         if (saved != null && saved.posts.isNotEmpty()) {
             knownUsersByUid.clear()
             knownUsersByUid.putAll(saved.usersByUid)
+            clearedBeforeByConv.clear()
+            clearedBeforeByConv.putAll(saved.clearedBeforeByConv)
             _allUsers.value = knownUsersByUid.values.sortedBy { SearchUtils.normalizeForSearch(it.displayName) }
             _posts.value = saved.posts.sortedByDescending { it.sharedAtEpochMs ?: it.createdAtEpochMs }
             _conversations.value = saved.conversations.sortedByDescending { it.lastUpdatedEpochMs }
@@ -697,6 +706,7 @@ class LatteRepository(context: Context) {
         knownUsersByUid[safeMe.uid] = safeMe
         _allUsers.value = listOf(safeMe)
         LocalStateStorage.saveCachedCloudProfile(appContext, safeMe)
+        clearedBeforeByConv.putAll(LocalStateStorage.loadChatClearedBeforeMap(appContext, safeMe.uid))
 
         // Dọn dẹp dự phòng các tệp nhạc do chính máy này tải lên trước đây nếu app từng bị đóng đột ngột
         SharedAudioCloudSync.cleanupExpiredOwnedUploads(appContext)
@@ -925,6 +935,9 @@ class LatteRepository(context: Context) {
         seededFriendshipsLoaded = false
         previousMyFriends = emptySet()
         commentNotifiedUids.clear()
+        clearedBeforeByConv.clear()
+        hiddenConversations.clear()
+        processedInviteIds.clear()
     }
 
     private fun addTrackedListener(ref: DatabaseReference, listener: ValueEventListener) {
@@ -962,11 +975,16 @@ class LatteRepository(context: Context) {
                     return
                 }
                 val parsed = parseSyncRoomSnapshot(roomId, snapshot) ?: return
+                val prev = _syncRooms.value[roomId]
                 _syncRooms.update { rooms ->
                     val cur = rooms[roomId]
                     if (cur != null &&
                         cur.lastUpdatedEpochMs == parsed.lastUpdatedEpochMs &&
                         cur.isPlaying == parsed.isPlaying &&
+                        cur.sessionActive == parsed.sessionActive &&
+                        cur.pendingInviteId == parsed.pendingInviteId &&
+                        cur.pendingInviteExpiresAtMs == parsed.pendingInviteExpiresAtMs &&
+                        cur.listenerProfiles.size == parsed.listenerProfiles.size &&
                         cur.currentTrack?.videoId == parsed.currentTrack?.videoId &&
                         cur.currentTrack?.originalUrl == parsed.currentTrack?.originalUrl &&
                         cur.updatedByUid == parsed.updatedByUid
@@ -974,6 +992,18 @@ class LatteRepository(context: Context) {
                         rooms
                     } else {
                         rooms + (roomId to parsed)
+                    }
+                }
+                if (parsed.roomType == "CHAT_SHARED") {
+                    val isParticipant = parsed.listenerProfiles.any { it.uid == cloudUid }
+                    val justActivated = parsed.sessionActive &&
+                        parsed.currentTrack != null &&
+                        (prev == null || !prev.sessionActive) &&
+                        isParticipant
+                    if (justActivated && _activeSyncRoomId.value == null) {
+                        _activeSyncRoomId.value = roomId
+                    } else if (!parsed.sessionActive && prev?.sessionActive == true && _activeSyncRoomId.value == roomId) {
+                        _activeSyncRoomId.value = null
                     }
                 }
             }
@@ -1274,8 +1304,33 @@ class LatteRepository(context: Context) {
 
     private fun applyUserConversationsSnapshot(snapshot: DataSnapshot) {
         val convs = mutableListOf<ChatConversation>()
+        val updatedCutoffs = mutableSetOf<String>()
+        hiddenConversations.clear()
         for (child in snapshot.children) {
             val convId = child.child("convId").getValue(String::class.java) ?: child.key ?: continue
+            val remoteCutoff = (child.child("clearedBeforeEpochMs").value as? Number)?.toLong() ?: 0L
+            val localCutoff = clearedBeforeByConv[convId] ?: 0L
+            if (remoteCutoff > localCutoff) {
+                clearedBeforeByConv[convId] = remoteCutoff
+                LocalStateStorage.saveChatClearedBefore(appContext, cloudUid, convId, remoteCutoff)
+                updatedCutoffs.add(convId)
+            }
+            val isHidden = child.child("hidden").getValue(Boolean::class.java) ?: false
+            if (isHidden) {
+                hiddenConversations.add(convId)
+                // Gỡ listener & xoá cache RAM của hội thoại đã xoá bên phía mình
+                _messagesByConv.update { map -> map - convId }
+                lastMessageSnapshots.remove(convId)
+                seededMessageConvs.remove(convId)
+                messageListeners.remove(convId)?.let { (ref, listener) ->
+                    try {
+                        ref.removeEventListener(listener)
+                        ref.keepSynced(false)
+                    } catch (_: Exception) {
+                    }
+                }
+                continue
+            }
             val partnerUid = child.child("partnerUid").getValue(String::class.java).orEmpty()
             if (partnerUid.isBlank()) continue
             val partner = resolveUser(uid = partnerUid)
@@ -1296,19 +1351,35 @@ class LatteRepository(context: Context) {
             ensureSyncRoomListener(syncRoomId)
         }
         _conversations.value = convs.sortedByDescending { it.lastUpdatedEpochMs }
+        updatedCutoffs.forEach { cId ->
+            lastMessageSnapshots[cId]?.let { snap ->
+                applyMessagesSnapshot(cId, snap, isInitialBatch = true)
+            }
+        }
     }
 
     private fun applyMessagesSnapshot(convId: String, snapshot: DataSnapshot, isInitialBatch: Boolean) {
+        if (convId in hiddenConversations) {
+            _messagesByConv.update { map -> map - convId }
+            return
+        }
+        val cutoff = clearedBeforeByConv[convId] ?: 0L
         val msgs = mutableListOf<ChatMessage>()
         val newlyArrived = mutableListOf<ChatMessage>()
         for (child in snapshot.children) {
             val msg = parseMessageSnapshot(convId, child) ?: continue
+            if (cutoff > 0L && msg.createdAtEpochMs <= cutoff) continue
+            if (!msg.visibleToUid.isNullOrBlank() && msg.visibleToUid != cloudUid) continue
             msgs.add(msg)
             if (isInitialBatch) {
                 seenMessageIds.add(msg.id)
             } else if (msg.id !in seenMessageIds) {
                 seenMessageIds.add(msg.id)
-                if (msg.sender.uid != cloudUid && msg.createdAtEpochMs >= cloudSessionStartMs - 5000L) {
+                val shouldNotify = msg.createdAtEpochMs >= cloudSessionStartMs - 5000L && (
+                    (msg.sender.uid != cloudUid && msg.type != MessageType.SYSTEM) ||
+                        (msg.type == MessageType.SYSTEM && msg.visibleToUid == cloudUid)
+                    )
+                if (shouldNotify) {
                     newlyArrived.add(msg)
                 }
             }
@@ -1355,6 +1426,10 @@ class LatteRepository(context: Context) {
             attachedTrack = parseTrackSnapshot(child.child("attachedTrack")),
             reactions = reactions,
             isRecalled = child.child("isRecalled").getValue(Boolean::class.java) ?: false,
+            visibleToUid = child.child("visibleToUid").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+            inviteId = child.child("inviteId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+            inviteStatus = child.child("inviteStatus").getValue(String::class.java).orEmpty(),
+            inviteExpiresAtEpochMs = (child.child("inviteExpiresAtEpochMs").value as? Number)?.toLong() ?: 0L,
             createdAtEpochMs = (child.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L
         )
     }
@@ -1437,7 +1512,17 @@ class LatteRepository(context: Context) {
                 ?: System.currentTimeMillis(),
             updatedByUid = snap.child("updatedByUid").getValue(String::class.java).orEmpty(),
             roomType = snap.child("roomType").getValue(String::class.java).orEmpty().ifBlank { "CHAT_SHARED" },
-            listenerProfiles = listeners
+            listenerProfiles = listeners,
+            sessionActive = snap.child("sessionActive").getValue(Boolean::class.java)
+                ?: (track != null && snap.child("pendingInviteId").getValue(String::class.java).isNullOrBlank()),
+            pendingInviteId = snap.child("pendingInviteId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+            pendingInviterUid = snap.child("pendingInviterUid").getValue(String::class.java).orEmpty(),
+            pendingInviterName = snap.child("pendingInviterName").getValue(String::class.java).orEmpty(),
+            pendingInviteeUid = snap.child("pendingInviteeUid").getValue(String::class.java).orEmpty(),
+            pendingInviteTrack = parseTrackSnapshot(snap.child("pendingInviteTrack")),
+            pendingInviteCreatedAtMs = (snap.child("pendingInviteCreatedAtMs").value as? Number)?.toLong() ?: 0L,
+            pendingInviteExpiresAtMs = (snap.child("pendingInviteExpiresAtMs").value as? Number)?.toLong() ?: 0L,
+            pendingInviteMessageId = snap.child("pendingInviteMessageId").getValue(String::class.java)?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -2658,10 +2743,17 @@ class LatteRepository(context: Context) {
         mediaUrl: String = "",
         stickerEmoji: String = "",
         stickerLabel: String = "",
-        attachedTrack: MusicTrack? = null
+        attachedTrack: MusicTrack? = null,
+        visibleToUid: String? = null,
+        inviteId: String? = null,
+        inviteStatus: String = "",
+        inviteExpiresAtEpochMs: Long = 0L,
+        customMsgId: String? = null,
+        bumpUnreadForPartner: Boolean = true
     ) {
         val now = System.currentTimeMillis() + _serverClockOffsetMs.value
-        val msgId = "msg_${now}_${UUID.randomUUID().toString().take(6)}"
+        val msgId = customMsgId?.takeIf { it.isNotBlank() }
+            ?: "msg_${now}_${UUID.randomUUID().toString().take(6)}"
         val safeSender = sender.copy(email = "")
         val message = ChatMessage(
             id = msgId,
@@ -2673,13 +2765,22 @@ class LatteRepository(context: Context) {
             stickerEmoji = stickerEmoji,
             stickerLabel = stickerLabel,
             attachedTrack = attachedTrack,
+            visibleToUid = visibleToUid,
+            inviteId = inviteId,
+            inviteStatus = inviteStatus,
+            inviteExpiresAtEpochMs = inviteExpiresAtEpochMs,
             createdAtEpochMs = now
         )
         seenMessageIds.add(msgId)
+        hiddenConversations.remove(conversationId)
 
-        _messagesByConv.update { map ->
-            val existing = map[conversationId].orEmpty()
-            map + (conversationId to (existing + message))
+        val currentViewerUid = if (isCloudMode) cloudUid else safeSender.uid
+        val visibleLocally = visibleToUid.isNullOrBlank() || visibleToUid == currentViewerUid
+        if (visibleLocally) {
+            _messagesByConv.update { map ->
+                val existing = map[conversationId].orEmpty().filterNot { it.id == msgId }
+                map + (conversationId to (existing + message))
+            }
         }
 
         val preview = when (type) {
@@ -2688,20 +2789,27 @@ class LatteRepository(context: Context) {
             MessageType.VIDEO -> "🎬 Đã gửi một video"
             MessageType.STICKER -> "$stickerEmoji Nhãn dán: $stickerLabel"
             MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
-            MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
+            MessageType.MUSIC_SYNC -> if (inviteStatus == "PENDING") {
+                "🎧 Mời nghe chung: ${attachedTrack?.title.orEmpty()}"
+            } else {
+                "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
+            }
+            MessageType.SYSTEM -> text
         }
 
         val targetConv = _conversations.value.find { it.id == conversationId }
-        _conversations.update { list ->
-            list.map { conv ->
-                if (conv.id == conversationId) {
-                    conv.copy(
-                        lastMessagePreview = preview,
-                        lastUpdatedEpochMs = now,
-                        unreadCount = 0
-                    )
-                } else conv
-            }.sortedByDescending { it.lastUpdatedEpochMs }
+        if (visibleLocally) {
+            _conversations.update { list ->
+                list.map { conv ->
+                    if (conv.id == conversationId) {
+                        conv.copy(
+                            lastMessagePreview = preview,
+                            lastUpdatedEpochMs = now,
+                            unreadCount = 0
+                        )
+                    } else conv
+                }.sortedByDescending { it.lastUpdatedEpochMs }
+            }
         }
 
         if (isCloudMode && targetConv != null) {
@@ -2729,6 +2837,10 @@ class LatteRepository(context: Context) {
                         "mediaUrl" to mediaUrl,
                         "stickerEmoji" to stickerEmoji,
                         "stickerLabel" to stickerLabel,
+                        "visibleToUid" to (visibleToUid ?: ""),
+                        "inviteId" to (inviteId ?: ""),
+                        "inviteStatus" to inviteStatus,
+                        "inviteExpiresAtEpochMs" to inviteExpiresAtEpochMs,
                         "createdAtEpochMs" to now
                     )
                     attachedTrack?.let { msgMap["attachedTrack"] = trackToMap(it) }
@@ -2736,32 +2848,41 @@ class LatteRepository(context: Context) {
                         .setValue(msgMap)
                         .addOnFailureListener { err -> reportSyncError("gửi tin nhắn", err) }
 
-                    database.getReference("user_conversations/${safeSender.uid}/$conversationId").updateChildren(
-                        mapOf(
-                            "convId" to conversationId,
-                            "partnerUid" to partnerUid,
-                            "syncRoomId" to syncRoomId,
-                            "lastMessagePreview" to preview,
-                            "lastUpdatedEpochMs" to now,
-                            "unreadCount" to 0
+                    if (visibleToUid.isNullOrBlank() || visibleToUid == safeSender.uid) {
+                        database.getReference("user_conversations/${safeSender.uid}/$conversationId").updateChildren(
+                            mapOf(
+                                "convId" to conversationId,
+                                "partnerUid" to partnerUid,
+                                "syncRoomId" to syncRoomId,
+                                "hidden" to false,
+                                "lastMessagePreview" to preview,
+                                "lastUpdatedEpochMs" to now,
+                                "unreadCount" to 0
+                            )
                         )
-                    )
-                    database.getReference("user_conversations/$partnerUid/$conversationId").updateChildren(
-                        mapOf(
+                    }
+                    if (visibleToUid.isNullOrBlank() || visibleToUid == partnerUid) {
+                        val partnerUpdates = mutableMapOf<String, Any?>(
                             "convId" to conversationId,
                             "partnerUid" to safeSender.uid,
                             "syncRoomId" to syncRoomId,
-                            "lastMessagePreview" to preview,
-                            "lastUpdatedEpochMs" to now,
-                            "unreadCount" to ServerValue.increment(1)
-                        )
-                    )
-                    database.getReference("conversations/$conversationId").updateChildren(
-                        mapOf(
+                            "hidden" to false,
                             "lastMessagePreview" to preview,
                             "lastUpdatedEpochMs" to now
                         )
-                    )
+                        if (bumpUnreadForPartner) {
+                            partnerUpdates["unreadCount"] = ServerValue.increment(1)
+                        }
+                        database.getReference("user_conversations/$partnerUid/$conversationId").updateChildren(partnerUpdates)
+                    }
+                    if (visibleToUid.isNullOrBlank()) {
+                        database.getReference("conversations/$conversationId").updateChildren(
+                            mapOf(
+                                "lastMessagePreview" to preview,
+                                "lastUpdatedEpochMs" to now
+                            )
+                        )
+                    }
                 } catch (e: Exception) {
                     reportSyncError("gửi tin nhắn", e)
                 }
@@ -2769,6 +2890,25 @@ class LatteRepository(context: Context) {
         } else {
             persistDemoIfNeeded()
         }
+    }
+
+    fun sendSystemNotice(
+        conversationId: String,
+        sender: UserProfile,
+        text: String,
+        visibleToUid: String? = null,
+        customMsgId: String? = null,
+        bumpUnreadForPartner: Boolean = false
+    ) {
+        sendMessage(
+            conversationId = conversationId,
+            sender = sender,
+            type = MessageType.SYSTEM,
+            text = text,
+            visibleToUid = visibleToUid,
+            customMsgId = customMsgId,
+            bumpUnreadForPartner = bumpUnreadForPartner
+        )
     }
 
     fun toggleMessageReaction(conversationId: String, messageId: String, userUid: String, emoji: String) {
@@ -2893,6 +3033,26 @@ class LatteRepository(context: Context) {
         val target = _conversations.value.find { it.id == conversationId } ?: return false
         val prevConversations = _conversations.value
         val prevMessages = _messagesByConv.value[conversationId]
+        val prevCutoff = clearedBeforeByConv[conversationId]
+        val cutoffNow = System.currentTimeMillis() + _serverClockOffsetMs.value
+
+        // Nếu đang nghe chung hoặc có lời mời chờ trong phòng này -> kết thúc / huỷ gọn trước khi xoá lịch sử
+        val activeRoom = _syncRooms.value[target.syncRoomId]
+        if (activeRoom != null && !activeRoom.pendingInviteId.isNullOrBlank() &&
+            activeRoom.pendingInviterUid == currentUid
+        ) {
+            val me = getUserProfile(currentUid) ?: UserProfile(uid = currentUid)
+            cancelListenInvite(target, me, activeRoom.pendingInviteId)
+        }
+        if (_activeSyncRoomId.value == target.syncRoomId) {
+            val me = getUserProfile(currentUid) ?: UserProfile(uid = currentUid)
+            leaveActiveSyncRoom(me, emitSystemNotice = false)
+        }
+
+        // Lưu mốc thời gian đã xoá lịch sử ở phía người xoá (không đụng lịch sử phía người kia)
+        clearedBeforeByConv[conversationId] = cutoffNow
+        hiddenConversations.add(conversationId)
+        LocalStateStorage.saveChatClearedBefore(appContext, currentUid, conversationId, cutoffNow)
 
         _conversations.update { list -> list.filterNot { it.id == conversationId } }
         _messagesByConv.update { map -> map - conversationId }
@@ -2908,15 +3068,24 @@ class LatteRepository(context: Context) {
             }
         }
 
-        if (_activeSyncRoomId.value == target.syncRoomId) {
-            _activeSyncRoomId.value = null
-        }
-
         if (isCloudMode && currentUid.isNotBlank()) {
             try {
                 db?.getReference("user_conversations/$currentUid/$conversationId")
-                    ?.removeValue()
+                    ?.updateChildren(
+                        mapOf(
+                            "convId" to conversationId,
+                            "partnerUid" to target.partner.uid,
+                            "syncRoomId" to target.syncRoomId,
+                            "hidden" to true,
+                            "clearedBeforeEpochMs" to cutoffNow,
+                            "lastMessagePreview" to "",
+                            "unreadCount" to 0
+                        )
+                    )
                     ?.addOnFailureListener { err ->
+                        hiddenConversations.remove(conversationId)
+                        if (prevCutoff != null) clearedBeforeByConv[conversationId] = prevCutoff
+                        else clearedBeforeByConv.remove(conversationId)
                         _conversations.value = prevConversations
                         if (prevMessages != null) {
                             _messagesByConv.update { it + (conversationId to prevMessages) }
@@ -2924,6 +3093,9 @@ class LatteRepository(context: Context) {
                         reportSyncError("xoá hội thoại", err)
                     }
             } catch (e: Exception) {
+                hiddenConversations.remove(conversationId)
+                if (prevCutoff != null) clearedBeforeByConv[conversationId] = prevCutoff
+                else clearedBeforeByConv.remove(conversationId)
                 _conversations.value = prevConversations
                 if (prevMessages != null) {
                     _messagesByConv.update { it + (conversationId to prevMessages) }
@@ -2991,6 +3163,7 @@ class LatteRepository(context: Context) {
             MessageType.STICKER -> "$stickerEmoji Nhãn dán: $stickerLabel"
             MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
             MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
+            MessageType.SYSTEM -> text
         }
         var updatedConv: ChatConversation = targetConv
         _conversations.update { list ->
@@ -3024,6 +3197,7 @@ class LatteRepository(context: Context) {
         val syncId = "sync_$convId"
         val now = System.currentTimeMillis() + _serverClockOffsetMs.value
         val preview = "Hãy gửi lời chào đến ${safePartner.displayName} ✨"
+        hiddenConversations.remove(convId)
 
         val newConv = ChatConversation(
             id = convId,
@@ -3046,16 +3220,20 @@ class LatteRepository(context: Context) {
                 now = now
             )
             try {
-                db?.getReference("user_conversations/$myUid/$convId")?.updateChildren(
-                    mapOf(
-                        "convId" to convId,
-                        "partnerUid" to safePartner.uid,
-                        "syncRoomId" to syncId,
-                        "lastMessagePreview" to preview,
-                        "lastUpdatedEpochMs" to now,
-                        "unreadCount" to 0
-                    )
+                val reopenMap = mutableMapOf<String, Any?>(
+                    "convId" to convId,
+                    "partnerUid" to safePartner.uid,
+                    "syncRoomId" to syncId,
+                    "hidden" to false,
+                    "lastMessagePreview" to preview,
+                    "lastUpdatedEpochMs" to now,
+                    "unreadCount" to 0
                 )
+                val cutoff = clearedBeforeByConv[convId] ?: 0L
+                if (cutoff > 0L) {
+                    reopenMap["clearedBeforeEpochMs"] = cutoff
+                }
+                db?.getReference("user_conversations/$myUid/$convId")?.updateChildren(reopenMap)
             } catch (_: Exception) {
             }
         } else {
@@ -3110,7 +3288,8 @@ class LatteRepository(context: Context) {
         track: MusicTrack,
         actor: UserProfile,
         playImmediately: Boolean = true,
-        roomType: String = "CHAT_SHARED"
+        roomType: String = "CHAT_SHARED",
+        sessionActive: Boolean = true
     ) {
         val safeActor = actor.copy(email = "")
         if (isCloudMode) ensureSyncRoomListener(roomId)
@@ -3135,7 +3314,16 @@ class LatteRepository(context: Context) {
                 lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
                 updatedByUid = safeActor.uid,
                 roomType = existing?.roomType ?: roomType,
-                listenerProfiles = (existing?.listenerProfiles.orEmpty().filterNot { it.uid == safeActor.uid } + safeActor)
+                listenerProfiles = (existing?.listenerProfiles.orEmpty().filterNot { it.uid == safeActor.uid } + safeActor),
+                sessionActive = sessionActive,
+                pendingInviteId = null,
+                pendingInviterUid = "",
+                pendingInviterName = "",
+                pendingInviteeUid = "",
+                pendingInviteTrack = null,
+                pendingInviteCreatedAtMs = 0L,
+                pendingInviteExpiresAtMs = 0L,
+                pendingInviteMessageId = null
             )
             pushRoomToFirebaseIfConfigured(nextState)
             rooms + (roomId to nextState)
@@ -3187,7 +3375,7 @@ class LatteRepository(context: Context) {
         return removed
     }
 
-    fun leaveActiveSyncRoom(user: UserProfile): ListeningBox? {
+    fun leaveActiveSyncRoom(user: UserProfile, emitSystemNotice: Boolean = true): ListeningBox? {
         val roomId = _activeSyncRoomId.value ?: return null
         val existing = _syncRooms.value[roomId]
         val linkedBoxId = syncRoomToBoxId.remove(roomId)
@@ -3200,7 +3388,16 @@ class LatteRepository(context: Context) {
             positionSeconds = 0f,
             lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
             updatedByUid = user.uid,
-            listenerProfiles = existing.listenerProfiles.filterNot { it.uid == user.uid }
+            listenerProfiles = emptyList(),
+            sessionActive = false,
+            pendingInviteId = null,
+            pendingInviterUid = "",
+            pendingInviterName = "",
+            pendingInviteeUid = "",
+            pendingInviteTrack = null,
+            pendingInviteCreatedAtMs = 0L,
+            pendingInviteExpiresAtMs = 0L,
+            pendingInviteMessageId = null
         )
 
         _syncRooms.update { rooms ->
@@ -3214,6 +3411,11 @@ class LatteRepository(context: Context) {
                 SharedAudioCloudSync.deleteSharedAudio(appContext, activeTrack.originalUrl)
             }
         }
+        existing?.pendingInviteTrack?.let { pendingTrack ->
+            if (SharedAudioCloudSync.isSharedAudioUri(pendingTrack.originalUrl)) {
+                SharedAudioCloudSync.deleteSharedAudio(appContext, pendingTrack.originalUrl)
+            }
+        }
 
         if (isCloudMode && clearedState != null) {
             pushRoomToFirebaseIfConfigured(clearedState)
@@ -3221,18 +3423,277 @@ class LatteRepository(context: Context) {
 
         val removedBox = linkedBoxId?.let { removeListeningBoxAndRoom(it) }
 
-        if (existing?.roomType == "CHAT_SHARED") {
+        if (emitSystemNotice && existing?.roomType == "CHAT_SHARED") {
             val matchedConv = _conversations.value.find { it.syncRoomId == roomId }
             if (matchedConv != null) {
-                sendMessage(
+                sendSystemNotice(
                     conversationId = matchedConv.id,
                     sender = user,
-                    type = MessageType.TEXT,
-                    text = "🔔 ${user.displayName} đã rời nghe nhạc chung"
+                    text = "${user.displayName} đã rời nghe nhạc chung.",
+                    bumpUnreadForPartner = false
                 )
             }
         }
         return removedBox
+    }
+
+    // ================= LISTEN-TOGETHER INVITE (2 PHÚT TIMEOUT) =================
+
+    fun sendListenInvite(
+        conversation: ChatConversation,
+        inviter: UserProfile,
+        track: MusicTrack
+    ) {
+        val roomId = conversation.syncRoomId
+        val existingRoom = _syncRooms.value[roomId]
+        // Nếu có lời mời cũ đang chờ -> huỷ sạch trước khi gửi lời mời mới
+        if (existingRoom != null && !existingRoom.pendingInviteId.isNullOrBlank()) {
+            cancelListenInvite(conversation, inviter, existingRoom.pendingInviteId)
+        }
+
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val expiresAt = now + LISTEN_INVITE_TIMEOUT_MS
+        val inviteId = "inv_${now}_${UUID.randomUUID().toString().take(6)}"
+        val inviteMsgId = "msginv_$inviteId"
+        val safeInviter = inviter.copy(email = "")
+
+        if (isCloudMode) ensureSyncRoomListener(roomId)
+
+        val pendingRoom = SyncPlaybackState(
+            roomId = roomId,
+            roomLabel = "Nghe chung • ${conversation.partner.displayName}",
+            currentTrack = null,
+            queue = emptyList(),
+            isPlaying = false,
+            positionSeconds = 0f,
+            lastUpdatedEpochMs = now,
+            updatedByUid = safeInviter.uid,
+            roomType = "CHAT_SHARED",
+            listenerProfiles = listOf(safeInviter),
+            sessionActive = false,
+            pendingInviteId = inviteId,
+            pendingInviterUid = safeInviter.uid,
+            pendingInviterName = safeInviter.displayName,
+            pendingInviteeUid = conversation.partner.uid,
+            pendingInviteTrack = track,
+            pendingInviteCreatedAtMs = now,
+            pendingInviteExpiresAtMs = expiresAt,
+            pendingInviteMessageId = inviteMsgId
+        )
+        _syncRooms.update { it + (roomId to pendingRoom) }
+        pushRoomToFirebaseIfConfigured(pendingRoom)
+
+        sendMessage(
+            conversationId = conversation.id,
+            sender = safeInviter,
+            type = MessageType.MUSIC_SYNC,
+            text = "${safeInviter.displayName} mời nghe chung: ${track.title}",
+            attachedTrack = track,
+            inviteId = inviteId,
+            inviteStatus = "PENDING",
+            inviteExpiresAtEpochMs = expiresAt,
+            customMsgId = inviteMsgId,
+            bumpUnreadForPartner = true
+        )
+    }
+
+    fun acceptListenInvite(
+        conversation: ChatConversation,
+        invitee: UserProfile,
+        inviteId: String
+    ): Boolean {
+        val roomId = conversation.syncRoomId
+        val room = _syncRooms.value[roomId]
+        val inviteMsg = _messagesByConv.value[conversation.id].orEmpty()
+            .find { it.inviteId == inviteId }
+
+        val track = room?.pendingInviteTrack ?: inviteMsg?.attachedTrack ?: return false
+        val inviterUid = room?.pendingInviterUid?.ifBlank { null } ?: inviteMsg?.sender?.uid ?: return false
+        val expiresAt = room?.pendingInviteExpiresAtMs?.takeIf { it > 0L }
+            ?: inviteMsg?.inviteExpiresAtEpochMs ?: 0L
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        if (expiresAt > 0L && now >= expiresAt) {
+            expireListenInviteIfNeeded(conversation, inviteId)
+            return false
+        }
+        val msgId = room?.pendingInviteMessageId ?: inviteMsg?.id ?: "msginv_$inviteId"
+        val inviter = resolveUser(uid = inviterUid, fallbackName = room?.pendingInviterName.orEmpty())
+        val safeInvitee = invitee.copy(email = "")
+
+        processedInviteIds.add(inviteId)
+
+        // Cập nhật trạng thái tin nhắn lời mời sang ACCEPTED
+        _messagesByConv.update { map ->
+            val updated = map[conversation.id].orEmpty().map { m ->
+                if (m.id == msgId || m.inviteId == inviteId) m.copy(inviteStatus = "ACCEPTED") else m
+            }
+            map + (conversation.id to updated)
+        }
+        if (isCloudMode) {
+            try {
+                db?.getReference("messages/${conversation.id}/$msgId/inviteStatus")?.setValue("ACCEPTED")
+            } catch (_: Exception) {
+            }
+        }
+
+        // Bật phiên nghe chung chính thức cho cả 2 người từ 0:00
+        val activeState = SyncPlaybackState(
+            roomId = roomId,
+            roomLabel = "Nghe chung • ${inviter.displayName} & ${safeInvitee.displayName}",
+            currentTrack = track,
+            queue = listOf(track),
+            isPlaying = true,
+            positionSeconds = 0f,
+            lastUpdatedEpochMs = now,
+            updatedByUid = safeInvitee.uid,
+            roomType = "CHAT_SHARED",
+            listenerProfiles = listOf(inviter, safeInvitee).distinctBy { it.uid },
+            sessionActive = true,
+            pendingInviteId = null,
+            pendingInviterUid = "",
+            pendingInviterName = "",
+            pendingInviteeUid = "",
+            pendingInviteTrack = null,
+            pendingInviteCreatedAtMs = 0L,
+            pendingInviteExpiresAtMs = 0L,
+            pendingInviteMessageId = null
+        )
+        _syncRooms.update { it + (roomId to activeState) }
+        _activeSyncRoomId.value = roomId
+        pushRoomToFirebaseIfConfigured(activeState)
+
+        sendSystemNotice(
+            conversationId = conversation.id,
+            sender = safeInvitee,
+            text = "${safeInvitee.displayName} đã đồng ý nghe nhạc chung.",
+            customMsgId = "sys_acc_${safeKey(inviteId)}",
+            bumpUnreadForPartner = false
+        )
+        return true
+    }
+
+    fun declineListenInvite(
+        conversation: ChatConversation,
+        invitee: UserProfile,
+        inviteId: String
+    ) {
+        finishRejectedInvite(
+            conversation = conversation,
+            actor = invitee,
+            inviteId = inviteId,
+            newStatus = "DECLINED",
+            notifyInviterBusy = true
+        )
+    }
+
+    fun cancelListenInvite(
+        conversation: ChatConversation,
+        inviter: UserProfile,
+        inviteId: String
+    ) {
+        finishRejectedInvite(
+            conversation = conversation,
+            actor = inviter,
+            inviteId = inviteId,
+            newStatus = "CANCELLED",
+            notifyInviterBusy = false
+        )
+    }
+
+    fun expireListenInviteIfNeeded(
+        conversation: ChatConversation,
+        inviteId: String
+    ) {
+        val room = _syncRooms.value[conversation.syncRoomId]
+        val inviteMsg = _messagesByConv.value[conversation.id].orEmpty()
+            .find { it.inviteId == inviteId }
+        val stillPending = (room?.pendingInviteId == inviteId) || (inviteMsg?.inviteStatus == "PENDING")
+        if (!stillPending) return
+        val expiresAt = room?.pendingInviteExpiresAtMs?.takeIf { it > 0L }
+            ?: inviteMsg?.inviteExpiresAtEpochMs ?: 0L
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        if (expiresAt <= 0L || now < expiresAt) return
+
+        val actor = getUserProfile(cloudUid) ?: conversation.partner
+        finishRejectedInvite(
+            conversation = conversation,
+            actor = actor,
+            inviteId = inviteId,
+            newStatus = "EXPIRED",
+            notifyInviterBusy = true
+        )
+    }
+
+    private fun finishRejectedInvite(
+        conversation: ChatConversation,
+        actor: UserProfile,
+        inviteId: String,
+        newStatus: String,
+        notifyInviterBusy: Boolean
+    ) {
+        if (inviteId in processedInviteIds) return
+        processedInviteIds.add(inviteId)
+
+        val roomId = conversation.syncRoomId
+        val room = _syncRooms.value[roomId]
+        val inviteMsg = _messagesByConv.value[conversation.id].orEmpty()
+            .find { it.inviteId == inviteId }
+
+        val msgId = room?.pendingInviteMessageId ?: inviteMsg?.id ?: "msginv_$inviteId"
+        val inviterUid = room?.pendingInviterUid?.ifBlank { null } ?: inviteMsg?.sender?.uid.orEmpty()
+        val pendingTrack = room?.pendingInviteTrack ?: inviteMsg?.attachedTrack
+
+        // Cập nhật trạng thái tin nhắn lời mời
+        _messagesByConv.update { map ->
+            val updated = map[conversation.id].orEmpty().map { m ->
+                if (m.id == msgId || m.inviteId == inviteId) m.copy(inviteStatus = newStatus) else m
+            }
+            map + (conversation.id to updated)
+        }
+        if (isCloudMode) {
+            try {
+                db?.getReference("messages/${conversation.id}/$msgId/inviteStatus")?.setValue(newStatus)
+            } catch (_: Exception) {
+            }
+        }
+
+        // Xoá tệp nhạc tạm đã tải lên nếu có
+        pendingTrack?.let { t ->
+            if (SharedAudioCloudSync.isSharedAudioUri(t.originalUrl)) {
+                SharedAudioCloudSync.deleteSharedAudio(appContext, t.originalUrl)
+            }
+        }
+
+        // Xoá trạng thái chờ trên sync_rooms (nếu phòng chưa bước vào phiên mới)
+        if (room == null || room.pendingInviteId == inviteId) {
+            val cleared = SyncPlaybackState(
+                roomId = roomId,
+                roomLabel = room?.roomLabel.orEmpty(),
+                currentTrack = null,
+                queue = emptyList(),
+                isPlaying = false,
+                positionSeconds = 0f,
+                lastUpdatedEpochMs = System.currentTimeMillis() + _serverClockOffsetMs.value,
+                updatedByUid = actor.uid,
+                roomType = "CHAT_SHARED",
+                listenerProfiles = emptyList(),
+                sessionActive = false
+            )
+            _syncRooms.update { it + (roomId to cleared) }
+            pushRoomToFirebaseIfConfigured(cleared)
+        }
+
+        // Gửi thông báo hệ thống căn giữa (giống hình tròn đỏ người dùng gửi) cho bên người mời
+        if (notifyInviterBusy && inviterUid.isNotBlank()) {
+            sendSystemNotice(
+                conversationId = conversation.id,
+                sender = actor,
+                text = "Người bạn này đang bận, hãy mời nghe nhạc vào dịp khác nhé!",
+                visibleToUid = inviterUid,
+                customMsgId = "sys_busy_${safeKey(inviteId)}",
+                bumpUnreadForPartner = true
+            )
+        }
     }
 
     private fun pushRoomToFirebaseIfConfigured(state: SyncPlaybackState) {
@@ -3253,9 +3714,18 @@ class LatteRepository(context: Context) {
                 "listeners" to listenersMap,
                 "videoId" to (state.currentTrack?.videoId ?: ""),
                 "title" to (state.currentTrack?.title ?: ""),
-                "artist" to (state.currentTrack?.artist ?: "")
+                "artist" to (state.currentTrack?.artist ?: ""),
+                "sessionActive" to state.sessionActive,
+                "pendingInviteId" to (state.pendingInviteId ?: ""),
+                "pendingInviterUid" to state.pendingInviterUid,
+                "pendingInviterName" to state.pendingInviterName,
+                "pendingInviteeUid" to state.pendingInviteeUid,
+                "pendingInviteCreatedAtMs" to state.pendingInviteCreatedAtMs,
+                "pendingInviteExpiresAtMs" to state.pendingInviteExpiresAtMs,
+                "pendingInviteMessageId" to (state.pendingInviteMessageId ?: "")
             )
             state.currentTrack?.let { payload["track"] = trackToMap(it) }
+            state.pendingInviteTrack?.let { payload["pendingInviteTrack"] = trackToMap(it) }
             ref.setValue(payload)
         } catch (_: Exception) {
         }
@@ -3538,6 +4008,7 @@ class LatteRepository(context: Context) {
     }
 
     companion object {
+        const val LISTEN_INVITE_TIMEOUT_MS = 120_000L
         private const val DEFAULT_RTDB_URL =
             "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"
     }

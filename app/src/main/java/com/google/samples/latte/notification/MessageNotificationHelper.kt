@@ -87,6 +87,7 @@ object MessageNotificationHelper {
         MessageType.STICKER -> "${message.stickerEmoji} Nhãn dán: ${message.stickerLabel}"
         MessageType.GIF -> "GIF • ${message.text.ifBlank { "Ảnh động" }}"
         MessageType.MUSIC_SYNC -> "🎧 Chia sẻ bài hát: ${message.attachedTrack?.title ?: message.text}"
+        MessageType.SYSTEM -> message.text
     }
 
     fun hasNotificationPermission(context: Context): Boolean {

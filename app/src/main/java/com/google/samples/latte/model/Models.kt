@@ -93,7 +93,16 @@ data class SyncPlaybackState(
     val lastUpdatedEpochMs: Long = System.currentTimeMillis(),
     val updatedByUid: String = "",
     val roomType: String = "CHAT_SHARED",
-    val listenerProfiles: List<UserProfile> = emptyList()
+    val listenerProfiles: List<UserProfile> = emptyList(),
+    val sessionActive: Boolean = false,
+    val pendingInviteId: String? = null,
+    val pendingInviterUid: String = "",
+    val pendingInviterName: String = "",
+    val pendingInviteeUid: String = "",
+    val pendingInviteTrack: MusicTrack? = null,
+    val pendingInviteCreatedAtMs: Long = 0L,
+    val pendingInviteExpiresAtMs: Long = 0L,
+    val pendingInviteMessageId: String? = null
 ) {
     /**
      * Tính toán vị trí phát đồng bộ thời gian thực (bù độ trễ mạng & thời gian trôi qua).
@@ -142,7 +151,8 @@ enum class MessageType {
     VIDEO,
     STICKER,
     GIF,
-    MUSIC_SYNC
+    MUSIC_SYNC,
+    SYSTEM
 }
 
 @Serializable
@@ -158,6 +168,10 @@ data class ChatMessage(
     val attachedTrack: MusicTrack? = null,
     val reactions: Map<String, String> = emptyMap(),
     val isRecalled: Boolean = false,
+    val visibleToUid: String? = null,
+    val inviteId: String? = null,
+    val inviteStatus: String = "",
+    val inviteExpiresAtEpochMs: Long = 0L,
     val createdAtEpochMs: Long = System.currentTimeMillis()
 )
 

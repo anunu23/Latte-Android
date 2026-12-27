@@ -602,6 +602,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun submitChatTrackOrInvite(
+        conversation: ChatConversation,
+        user: UserProfile,
+        track: MusicTrack,
+        playNow: Boolean
+    ) {
+        val room = repository.syncRooms.value[conversation.syncRoomId]
+        val isSessionAlreadyActive = room?.sessionActive == true && room.currentTrack != null
+        if (isSessionAlreadyActive) {
+            repository.playTrackInSyncRoom(
+                roomId = conversation.syncRoomId,
+                roomLabel = "Nghe chung • ${conversation.partner.displayName}",
+                track = track,
+                actor = user,
+                playImmediately = playNow,
+                roomType = "CHAT_SHARED",
+                sessionActive = true
+            )
+            repository.sendSystemNotice(
+                conversationId = conversation.id,
+                sender = user,
+                text = "${user.displayName} đã đổi bài hát: ${track.title}",
+                bumpUnreadForPartner = false
+            )
+            repository.sendMessage(
+                conversationId = conversation.id,
+                sender = user,
+                type = MessageType.MUSIC_SYNC,
+                text = "Đã đổi bài hát",
+                attachedTrack = track,
+                bumpUnreadForPartner = false
+            )
+            _snackbarMessage.value = "Đã đổi bài nghe chung: ${track.title}"
+        } else {
+            repository.sendListenInvite(
+                conversation = conversation,
+                inviter = user,
+                track = track
+            )
+            _snackbarMessage.value = "Đã gửi lời mời nghe chung tới ${conversation.partner.displayName} (hiệu lực 2 phút)"
+        }
+    }
+
+    fun acceptListenInvite(conversation: ChatConversation, inviteId: String) {
+        val user = currentUser.value ?: return
+        val ok = repository.acceptListenInvite(conversation, user, inviteId)
+        if (!ok) {
+            _snackbarMessage.value = "Lời mời nghe nhạc đã hết hạn hoặc bị huỷ."
+        }
+    }
+
+    fun declineListenInvite(conversation: ChatConversation, inviteId: String) {
+        val user = currentUser.value ?: return
+        repository.declineListenInvite(conversation, user, inviteId)
+    }
+
+    fun cancelListenInvite(conversation: ChatConversation, inviteId: String) {
+        val user = currentUser.value ?: return
+        repository.cancelListenInvite(conversation, user, inviteId)
+        _snackbarMessage.value = "Đã huỷ lời mời nghe chung"
+    }
+
+    fun checkAndExpireListenInvites() {
+        val convs = repository.conversations.value
+        val rooms = repository.syncRooms.value
+        convs.forEach { conv ->
+            val room = rooms[conv.syncRoomId]
+            val pId = room?.pendingInviteId
+            if (!pId.isNullOrBlank()) {
+                repository.expireListenInviteIfNeeded(conv, pId)
+            }
+            repository.messagesByConv.value[conv.id].orEmpty()
+                .filter { !it.inviteId.isNullOrBlank() && it.inviteStatus == "PENDING" }
+                .forEach { msg ->
+                    msg.inviteId?.let { repository.expireListenInviteIfNeeded(conv, it) }
+                }
+        }
+    }
+
     fun addYoutubeTrackToChatSync(
         conversation: ChatConversation,
         rawUrl: String,
@@ -617,21 +696,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _isResolvingLink.value = false
             res.onSuccess { track ->
-                repository.playTrackInSyncRoom(
-                    roomId = conversation.syncRoomId,
-                    roomLabel = "Nghe chung • ${conversation.partner.displayName}",
-                    track = track,
-                    actor = user,
-                    playImmediately = playNow,
-                    roomType = "CHAT_SHARED"
-                )
-                repository.sendMessage(
-                    conversationId = conversation.id,
-                    sender = user,
-                    type = MessageType.MUSIC_SYNC,
-                    text = "Đã phát đồng bộ bài hát mới",
-                    attachedTrack = track
-                )
+                submitChatTrackOrInvite(conversation, user, track, playNow)
             }.onFailure { err ->
                 _snackbarMessage.value = err.message ?: "Link nhạc không hợp lệ"
             }
@@ -670,26 +735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isResolvingLink.value = false
 
             uploadRes.onSuccess { syncedTrack ->
-                repository.playTrackInSyncRoom(
-                    roomId = conversation.syncRoomId,
-                    roomLabel = "Nghe chung • ${conversation.partner.displayName}",
-                    track = syncedTrack,
-                    actor = user,
-                    playImmediately = true,
-                    roomType = "CHAT_SHARED"
-                )
-                repository.sendMessage(
-                    conversationId = conversation.id,
-                    sender = user,
-                    type = MessageType.MUSIC_SYNC,
-                    text = "Đã phát file âm thanh (${syncedTrack.audioFormat})",
-                    attachedTrack = syncedTrack
-                )
-                _snackbarMessage.value = if (repository.isCloudMode) {
-                    "Đã tải lên & đồng bộ (${syncedTrack.audioFormat}): ${syncedTrack.title}"
-                } else {
-                    "Đang phát (${syncedTrack.audioFormat}): ${syncedTrack.title}"
-                }
+                submitChatTrackOrInvite(conversation, user, syncedTrack, playNow = true)
             }.onFailure { err ->
                 _snackbarMessage.value = err.message ?: "Không thể tải tệp âm thanh lên đồng bộ"
             }
@@ -710,22 +756,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _isResolvingLink.value = false
             res.onSuccess { track ->
-                repository.playTrackInSyncRoom(
-                    roomId = conversation.syncRoomId,
-                    roomLabel = "Nghe chung • ${conversation.partner.displayName}",
-                    track = track,
-                    actor = user,
-                    playImmediately = true,
-                    roomType = "CHAT_SHARED"
-                )
-                repository.sendMessage(
-                    conversationId = conversation.id,
-                    sender = user,
-                    type = MessageType.MUSIC_SYNC,
-                    text = "Đã phát luồng âm thanh (${track.audioFormat})",
-                    attachedTrack = track
-                )
-                _snackbarMessage.value = "Đang phát Native (${track.audioFormat}): ${track.title}"
+                submitChatTrackOrInvite(conversation, user, track, playNow = true)
             }.onFailure { err ->
                 _snackbarMessage.value = err.message ?: "Link âm thanh không hợp lệ"
             }

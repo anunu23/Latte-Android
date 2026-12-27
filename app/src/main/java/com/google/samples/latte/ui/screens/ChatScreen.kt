@@ -115,6 +115,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -135,6 +136,7 @@ import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.TimeFormatters
+import kotlinx.coroutines.delay
 
 private enum class MusicSyncSourceChoice {
     CHOOSER,
@@ -170,6 +172,11 @@ fun ChatScreen(
     onAddSyncedAudioFileUri: (conv: ChatConversation, uri: Uri) -> Unit,
     onAddSyncedDirectAudioUrl: (conv: ChatConversation, rawUrl: String) -> Unit,
     onJoinConversationSync: (ChatConversation, MusicTrack?) -> Unit,
+    serverClockOffsetMs: Long = 0L,
+    onAcceptListenInvite: (ChatConversation, String) -> Unit = { _, _ -> },
+    onDeclineListenInvite: (ChatConversation, String) -> Unit = { _, _ -> },
+    onCancelListenInvite: (ChatConversation, String) -> Unit = { _, _ -> },
+    onExpireListenInvite: (ChatConversation, String) -> Unit = { _, _ -> },
     isCoveredByOverlay: Boolean = false,
     isRefreshingConversations: Boolean = false,
     refreshTick: Long = 0L,
@@ -320,7 +327,12 @@ fun ChatScreen(
                     },
                     onConnectSyncBar = { clickedTrack ->
                         onJoinConversationSync(latestDisplayConv, clickedTrack)
-                    }
+                    },
+                    serverClockOffsetMs = serverClockOffsetMs,
+                    onAcceptListenInvite = { inviteId -> onAcceptListenInvite(latestDisplayConv, inviteId) },
+                    onDeclineListenInvite = { inviteId -> onDeclineListenInvite(latestDisplayConv, inviteId) },
+                    onCancelListenInvite = { inviteId -> onCancelListenInvite(latestDisplayConv, inviteId) },
+                    onExpireListenInvite = { inviteId -> onExpireListenInvite(latestDisplayConv, inviteId) }
                 )
             }
         }
@@ -354,10 +366,12 @@ private fun ConversationListView(
                 val matchedMsg = messagesByConv[conv.id].orEmpty()
                     .asReversed()
                     .firstOrNull { msg ->
-                        SearchUtils.matchesQuery(msg.text, query) ||
+                        msg.type != MessageType.SYSTEM && (
+                            SearchUtils.matchesQuery(msg.text, query) ||
                             SearchUtils.matchesQuery(msg.stickerLabel, query) ||
                             SearchUtils.matchesQuery(msg.attachedTrack?.title.orEmpty(), query) ||
                             SearchUtils.matchesQuery(msg.attachedTrack?.artist.orEmpty(), query)
+                        )
                     }
                 if (matchPartner || matchPreview || matchedMsg != null) {
                     val snippet = if (!matchPartner && !matchPreview && matchedMsg != null) {
@@ -601,7 +615,12 @@ private fun ChatRoomView(
     onAddYoutubeMusic: (url: String, playNow: Boolean) -> Unit,
     onAddAudioFileUri: (uri: Uri) -> Unit,
     onAddDirectAudioUrl: (url: String) -> Unit,
-    onConnectSyncBar: (MusicTrack?) -> Unit
+    onConnectSyncBar: (MusicTrack?) -> Unit,
+    serverClockOffsetMs: Long = 0L,
+    onAcceptListenInvite: (String) -> Unit = {},
+    onDeclineListenInvite: (String) -> Unit = {},
+    onCancelListenInvite: (String) -> Unit = {},
+    onExpireListenInvite: (String) -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val haptics = LocalHapticFeedback.current
@@ -661,7 +680,7 @@ private fun ChatRoomView(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        if (roomSyncState?.currentTrack != null && !isPlayerAlreadyShowingRoom) {
+        if (roomSyncState?.sessionActive == true && roomSyncState.currentTrack != null && !isPlayerAlreadyShowingRoom) {
             Surface(
                 onClick = { onConnectSyncBar(null) },
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
@@ -711,13 +730,15 @@ private fun ChatRoomView(
                     message = msg,
                     isMe = isMe,
                     onLongPress = {
-                        if (!msg.isRecalled) {
+                        if (!msg.isRecalled && msg.type != MessageType.SYSTEM) {
                             reactionTargetMsgId = msg.id
                         }
                     },
-                    onPlayTrack = { clickedTrack ->
-                        onConnectSyncBar(clickedTrack)
-                    },
+                    serverClockOffsetMs = serverClockOffsetMs,
+                    onAcceptListenInvite = onAcceptListenInvite,
+                    onDeclineListenInvite = onDeclineListenInvite,
+                    onCancelListenInvite = onCancelListenInvite,
+                    onExpireListenInvite = onExpireListenInvite,
                     onOpenImage = { clickedMsg, origin ->
                         val mediaMessages = messages.filter {
                             (it.type == MessageType.IMAGE || it.type == MessageType.GIF) && it.mediaUrl.isNotBlank()
@@ -1360,7 +1381,11 @@ private fun ChatMessageBubble(
     onLongPress: () -> Unit,
     onOpenImage: (ChatMessage, Rect?) -> Unit,
     onOpenVideo: (String) -> Unit,
-    onPlayTrack: (MusicTrack) -> Unit = {}
+    serverClockOffsetMs: Long = 0L,
+    onAcceptListenInvite: (String) -> Unit = {},
+    onDeclineListenInvite: (String) -> Unit = {},
+    onCancelListenInvite: (String) -> Unit = {},
+    onExpireListenInvite: (String) -> Unit = {}
 ) {
     val bubbleShape = if (isMe) {
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
@@ -1372,6 +1397,19 @@ private fun ChatMessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
     ) {
+        // Thông báo hệ thống căn giữa, không bong bóng nền (đúng kiểu khoanh đỏ)
+        if (message.type == MessageType.SYSTEM) {
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 4.dp)
+            )
+            return@Column
+        }
         if (message.isRecalled) {
             Surface(
                 shape = bubbleShape,
@@ -1480,37 +1518,168 @@ private fun ChatMessageBubble(
 
             MessageType.MUSIC_SYNC -> {
                 val track = message.attachedTrack
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .widthIn(max = 300.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .combinedClickable(
-                            onClick = { track?.let { onPlayTrack(it) } },
-                            onLongClick = onLongPress
-                        )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (track != null) {
-                            MusicTrackCover(
-                                track = track,
-                                modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
+                val inviteId = message.inviteId
+                val inviteStatus = message.inviteStatus
+                val isPendingInvite = !inviteId.isNullOrBlank() && inviteStatus == "PENDING"
+
+                // Đếm ngược 2 phút cho lời mời nghe nhạc
+                var remainingSec by remember(inviteId, message.inviteExpiresAtEpochMs, inviteStatus) {
+                    val nowMs = System.currentTimeMillis() + serverClockOffsetMs
+                    mutableStateOf(
+                        if (isPendingInvite && message.inviteExpiresAtEpochMs > 0L) {
+                            ((message.inviteExpiresAtEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
+                        } else 0L
+                    )
+                }
+                LaunchedEffect(inviteId, inviteStatus, message.inviteExpiresAtEpochMs) {
+                    if (!isPendingInvite || inviteId.isNullOrBlank() || message.inviteExpiresAtEpochMs <= 0L) {
+                        return@LaunchedEffect
+                    }
+                    while (true) {
+                        val nowMs = System.currentTimeMillis() + serverClockOffsetMs
+                        val left = ((message.inviteExpiresAtEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
+                        remainingSec = left
+                        if (left <= 0L) {
+                            onExpireListenInvite(inviteId)
+                            break
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            track?.let { MusicSourceBadge(it.sourceType, it.audioFormat) }
-                            Text(
-                                text = track?.title ?: message.text,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                        delay(1000L)
+                    }
+                }
+
+                if (!inviteId.isNullOrBlank()) {
+                    // Lời mời nghe nhạc: hiển thị dạng thông báo hệ thống căn giữa
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val countdownText = TimeFormatters.formatDurationSeconds(remainingSec.toFloat())
+                        val headerText = when (inviteStatus) {
+                            "PENDING" -> if (isMe) {
+                                "Bạn đã mời nghe chung: ${track?.title ?: ""} • Chờ phản hồi ($countdownText)"
+                            } else {
+                                "${message.sender.displayName} đã mời bạn nghe chung ($countdownText)"
+                            }
+                            "ACCEPTED" -> "${message.sender.displayName} đã mời nghe chung: ${track?.title ?: ""}"
+                            "DECLINED" -> if (isMe) {
+                                "Lời mời nghe chung đã bị từ chối."
+                            } else {
+                                "Bạn đã từ chối lời mời nghe nhạc."
+                            }
+                            "EXPIRED" -> "Lời mời nghe nhạc đã hết hạn."
+                            "CANCELLED" -> "${message.sender.displayName} đã huỷ lời mời nghe nhạc."
+                            else -> message.text
+                        }
+                        Text(
+                            text = headerText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
+                            textAlign = TextAlign.Center
+                        )
+
+                        if (isPendingInvite && track != null) {
+                            // Thẻ xem trước bài hát (KHÔNG cho bấm vào phát nhầm)
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.widthIn(max = 270.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    MusicTrackCover(
+                                        track = track,
+                                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        MusicSourceBadge(track.sourceType, track.audioFormat)
+                                        Text(
+                                            text = track.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!isMe) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = { onAcceptListenInvite(inviteId) },
+                                        shape = RoundedCornerShape(50),
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                                        modifier = Modifier.height(36.dp)
+                                    ) {
+                                        Text("Đồng ý", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onDeclineListenInvite(inviteId) },
+                                        shape = RoundedCornerShape(50),
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                                        modifier = Modifier.height(36.dp)
+                                    ) {
+                                        Text("Từ chối", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = { onCancelListenInvite(inviteId) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(
+                                        text = "Huỷ lời mời",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Thẻ bài hát thông thường trong hội thoại: KHÔNG cho bấm vào để phát (tránh bấm nhầm)
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .widthIn(max = 300.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = onLongPress
                             )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (track != null) {
+                                MusicTrackCover(
+                                    track = track,
+                                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                track?.let { MusicSourceBadge(it.sourceType, it.audioFormat) }
+                                Text(
+                                    text = track?.title ?: message.text,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

@@ -35,6 +35,7 @@ import com.google.samples.latte.ui.theme.CrispOutEasing
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlin.math.max
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
@@ -479,7 +480,10 @@ fun LatteAppRoot(
                 }
                 if (inDetailChatRoom && conv != null && activeSyncState == null) {
                     val room = syncRooms[conv.syncRoomId]
-                    if (room?.currentTrack != null) {
+                    if (room?.sessionActive == true &&
+                        room.currentTrack != null &&
+                        room.listenerProfiles.any { it.uid == loggedInUser.uid }
+                    ) {
                         vm.repository.joinSyncRoom(
                             roomId = conv.syncRoomId,
                             roomLabel = "Trò chuyện • ${conv.partner.displayName}",
@@ -487,6 +491,18 @@ fun LatteAppRoot(
                             initialTrack = room.currentTrack
                         )
                     }
+                }
+            }
+
+            // Tự động kiểm tra hết hạn 2 phút cho mọi lời mời nghe nhạc đang chờ
+            val hasPendingListenInvite = remember(syncRooms, messagesByConv) {
+                syncRooms.values.any { !it.pendingInviteId.isNullOrBlank() } ||
+                    messagesByConv.values.any { list -> list.any { !it.inviteId.isNullOrBlank() && it.inviteStatus == "PENDING" } }
+            }
+            LaunchedEffect(hasPendingListenInvite) {
+                while (hasPendingListenInvite) {
+                    vm.checkAndExpireListenInvites()
+                    delay(1000L)
                 }
             }
 
@@ -914,26 +930,30 @@ fun LatteAppRoot(
                                 onAddSyncedDirectAudioUrl = { conv, rawUrl ->
                                     vm.addDirectAudioUrlToChatSync(conv, rawUrl)
                                 },
-                                onJoinConversationSync = { conv, clickedTrack ->
-                                    if (clickedTrack != null) {
-                                        vm.repository.playTrackInSyncRoom(
-                                            roomId = conv.syncRoomId,
-                                            roomLabel = "Nghe chung • ${conv.partner.displayName}",
-                                            track = clickedTrack,
-                                            actor = loggedInUser,
-                                            playImmediately = true,
-                                            roomType = "CHAT_SHARED"
-                                        )
-                                    } else {
-                                        val existingTrack = syncRooms[conv.syncRoomId]?.currentTrack
+                                onJoinConversationSync = { conv, _ ->
+                                    val room = syncRooms[conv.syncRoomId]
+                                    if (room?.sessionActive == true && room.currentTrack != null) {
                                         vm.repository.joinSyncRoom(
                                             roomId = conv.syncRoomId,
                                             roomLabel = "Nghe chung • ${conv.partner.displayName}",
                                             user = loggedInUser,
-                                            initialTrack = existingTrack,
+                                            initialTrack = room.currentTrack,
                                             roomType = "CHAT_SHARED"
                                         )
                                     }
+                                },
+                                serverClockOffsetMs = serverOffsetMs,
+                                onAcceptListenInvite = { conv, inviteId ->
+                                    vm.acceptListenInvite(conv, inviteId)
+                                },
+                                onDeclineListenInvite = { conv, inviteId ->
+                                    vm.declineListenInvite(conv, inviteId)
+                                },
+                                onCancelListenInvite = { conv, inviteId ->
+                                    vm.cancelListenInvite(conv, inviteId)
+                                },
+                                onExpireListenInvite = { _, _ ->
+                                    vm.checkAndExpireListenInvites()
                                 },
                                 isCoveredByOverlay = viewingProfileUid != null || showSettingsSheet,
                                 isRefreshingConversations = isRefreshingChat,
@@ -995,7 +1015,8 @@ fun LatteAppRoot(
                                                     track = entered.track,
                                                     actor = loggedInUser,
                                                     playImmediately = true,
-                                                    roomType = "CHAT_SHARED"
+                                                    roomType = "CHAT_SHARED",
+                                                    sessionActive = true
                                                 )
                                             }
                                             vm.repository.linkSyncRoomToBox(conv.syncRoomId, entered.id)

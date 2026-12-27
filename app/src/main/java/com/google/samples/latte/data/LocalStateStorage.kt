@@ -25,13 +25,15 @@ data class LocalDemoSnapshot(
     val outgoingFriendRequests: Map<String, List<String>> = emptyMap(),
     val incomingFriendRequests: Map<String, List<String>> = emptyMap(),
     val notifications: List<AppNotification> = emptyList(),
-    val usersByUid: Map<String, UserProfile> = emptyMap()
+    val usersByUid: Map<String, UserProfile> = emptyMap(),
+    val clearedBeforeByConv: Map<String, Long> = emptyMap()
 )
 
 object LocalStateStorage {
     private const val DEMO_FILE_NAME = "latte_demo_state.json"
     private const val SESSION_PREFS = "latte_session_prefs"
     private const val KEY_CACHED_CLOUD_USER = "cached_cloud_user_json"
+    private const val CLEARED_CHAT_PREFS = "latte_chat_cleared_prefs"
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -102,6 +104,40 @@ object LocalStateStorage {
                 .remove(KEY_CACHED_CLOUD_USER)
                 .apply()
         } catch (_: Exception) {
+        }
+    }
+
+    fun saveChatClearedBefore(context: Context, uid: String, convId: String, epochMs: Long) {
+        if (uid.isBlank() || convId.isBlank() || epochMs <= 0L) return
+        try {
+            context.applicationContext
+                .getSharedPreferences(CLEARED_CHAT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong("${uid}::$convId", epochMs)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun loadChatClearedBeforeMap(context: Context, uid: String): Map<String, Long> {
+        if (uid.isBlank()) return emptyMap()
+        return try {
+            val prefs = context.applicationContext
+                .getSharedPreferences(CLEARED_CHAT_PREFS, Context.MODE_PRIVATE)
+            val prefix = "${uid}::"
+            val result = mutableMapOf<String, Long>()
+            for ((k, v) in prefs.all) {
+                if (k.startsWith(prefix)) {
+                    val convId = k.removePrefix(prefix)
+                    val ts = (v as? Long) ?: 0L
+                    if (convId.isNotBlank() && ts > 0L) {
+                        result[convId] = ts
+                    }
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
         }
     }
 }
