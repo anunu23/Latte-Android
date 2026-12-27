@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.decode.VideoFrameDecoder
+import coil.memory.MemoryCache
 import com.google.firebase.FirebaseApp
 import com.google.firebase.database.FirebaseDatabase
 import com.google.samples.latte.data.AuthRepository
@@ -15,6 +16,7 @@ import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.notification.ActivityNotificationHelper
 import com.google.samples.latte.notification.MessageNotificationHelper
 import com.google.samples.latte.util.DataUriFetcher
+import com.google.samples.latte.util.LocalMediaVault
 import com.google.samples.latte.util.VaultMediaFetcher
 
 class LatteApp : Application(), ImageLoaderFactory {
@@ -64,6 +66,8 @@ class LatteApp : Application(), ImageLoaderFactory {
         repository = LatteRepository(this)
         MessageNotificationHelper.createChannel(this)
         ActivityNotificationHelper.createChannel(this)
+        // Khởi tạo sẵn chỉ mục kho media & mở khóa DEK trên luồng nền IO
+        LocalMediaVault.warmUpAsync(this)
 
         repository.onIncomingMessageListener = { conversation, message ->
             val selfUser = authRepository.currentUser.value ?: UserProfile(
@@ -117,6 +121,12 @@ class LatteApp : Application(), ImageLoaderFactory {
                 add(DataUriFetcher.StringFactory())
                 add(VideoFrameDecoder.Factory())
             }
+            .memoryCache {
+                MemoryCache.Builder(this@LatteApp)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .bitmapFactoryMaxParallelism(3)
             .crossfade(true)
             .build()
     }

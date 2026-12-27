@@ -22,11 +22,17 @@ data class ResolvedMediaState(
 )
 
 private fun buildSafeCoilModel(context: Context, resolvedUrl: String, maxSizePx: Int): Any {
-    val isEncryptedOrInline = LocalMediaVault.isVaultUri(resolvedUrl) ||
-        resolvedUrl.startsWith("data:image/", ignoreCase = true)
-    return if (isEncryptedOrInline) {
+    val isVault = LocalMediaVault.isVaultUri(resolvedUrl)
+    val isDataUri = resolvedUrl.startsWith("data:image/", ignoreCase = true)
+    return if (isVault || isDataUri) {
+        val cacheKey = if (isVault) {
+            "$resolvedUrl#$maxSizePx"
+        } else {
+            "data:${resolvedUrl.length}:${resolvedUrl.hashCode()}#$maxSizePx"
+        }
         ImageRequest.Builder(context)
             .data(resolvedUrl)
+            .memoryCacheKey(cacheKey)
             .diskCachePolicy(CachePolicy.DISABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .apply {
@@ -49,10 +55,10 @@ fun rememberResolvedMediaState(rawUrl: String, maxSizePx: Int = 0): ResolvedMedi
 
     val mediaId = remember(trimmed) { SharedMediaCloudSync.mediaIdFromUri(trimmed) }
     val ext = remember(trimmed) { SharedMediaCloudSync.extFromUri(trimmed) }
-    val catHint = remember(trimmed) { SharedMediaCloudSync.inferCategory(trimmed) }
 
+    // Tra cứu hoàn toàn trên RAM (không gọi exists()/mkdirs() ở luồng giao diện)
     val existingVault = remember(trimmed) {
-        LocalMediaVault.findEntry(context, mediaId, ext, catHint)
+        LocalMediaVault.findEntryCached(mediaId, ext)
     }
     if (existingVault != null) {
         val vaultUri = remember(existingVault.file.absolutePath) {
@@ -62,11 +68,31 @@ fun rememberResolvedMediaState(rawUrl: String, maxSizePx: Int = 0): ResolvedMedi
         return ResolvedMediaState(model = safeModel, isLoading = false, isCleared = false, errorText = null)
     }
 
+    if (SharedMediaCloudSync.isKnownMissing(mediaId)) {
+        return ResolvedMediaState(
+            model = null,
+            isLoading = false,
+            isCleared = true,
+            errorText = "Đã dọn khỏi bộ nhớ máy"
+        )
+    }
+
     var state by remember(trimmed) {
         mutableStateOf(ResolvedMediaState(model = null, isLoading = true, isCleared = false, errorText = null))
     }
 
     LaunchedEffect(trimmed, maxSizePx) {
+        val cachedNow = LocalMediaVault.findEntryCached(mediaId, ext)
+        if (cachedNow != null) {
+            val vaultUri = LocalMediaVault.buildVaultUri(cachedNow.category, cachedNow.mediaId, cachedNow.ext)
+            state = ResolvedMediaState(
+                model = buildSafeCoilModel(context, vaultUri, maxSizePx),
+                isLoading = false,
+                isCleared = false,
+                errorText = null
+            )
+            return@LaunchedEffect
+        }
         state = ResolvedMediaState(model = null, isLoading = true, isCleared = false, errorText = null)
         val viewerUid = try { FirebaseAuth.getInstance().currentUser?.uid.orEmpty() } catch (_: Exception) { "" }
         val res = SharedMediaCloudSync.resolveVaultUri(context, trimmed, viewerUid)

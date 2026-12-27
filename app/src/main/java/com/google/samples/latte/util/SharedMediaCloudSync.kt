@@ -9,8 +9,16 @@ import android.os.Build
 import android.util.Base64
 import com.google.firebase.FirebaseApp
 import com.google.firebase.database.FirebaseDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -18,6 +26,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -39,8 +48,24 @@ object SharedMediaCloudSync {
     private const val CHUNK_SIZE_BYTES = 180 * 1024
     private const val CACHE_DIR_NAME = "latte_shared_media"
     private const val RELAY_PREFS = "latte_shared_media_relay_prefs"
+    private const val UPLOAD_PARALLELISM = 3
+    private const val DOWNLOAD_PARALLELISM = 4
     private const val DEFAULT_RTDB_URL =
         "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"
+
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightResolves = ConcurrentHashMap<String, Deferred<Result<String>>>()
+    private val missingMediaIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun isKnownMissing(mediaId: String): Boolean = mediaId in missingMediaIds
+
+    fun markMediaPresent(mediaId: String) {
+        missingMediaIds.remove(mediaId)
+    }
+
+    fun clearMissingCache() {
+        missingMediaIds.clear()
+    }
 
     fun isSharedMediaUri(url: String): Boolean =
         url.trim().startsWith(URI_SCHEME, ignoreCase = true)
@@ -95,6 +120,39 @@ object SharedMediaCloudSync {
         }
     }
 
+    fun sniffIsAnimated(bytes: ByteArray): Boolean {
+        val len = minOf(bytes.size, 512)
+        if (len >= 6 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte()
+        ) {
+            return true
+        }
+        if (len >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            // Bit 1 (0x02) của byte cờ VP8X báo hiệu WebP động theo đặc tả RIFF/WebP
+            val vp8xAnim = len >= 21 &&
+                bytes[12] == 'V'.code.toByte() &&
+                bytes[13] == 'P'.code.toByte() &&
+                bytes[14] == '8'.code.toByte() &&
+                bytes[15] == 'X'.code.toByte() &&
+                (bytes[20].toInt() and 0x02) != 0
+            return vp8xAnim ||
+                containsFourCc(bytes, 12, len, "ANIM") ||
+                containsFourCc(bytes, 12, len, "ANMF")
+        }
+        return false
+    }
+
     fun sniffMediaHeader(header: ByteArray, hintMime: String?): Triple<String, String, Boolean> {
         val len = header.size
         if (len >= 6 &&
@@ -114,9 +172,7 @@ object SharedMediaCloudSync {
             header[10] == 'B'.code.toByte() &&
             header[11] == 'P'.code.toByte()
         ) {
-            val animated = containsFourCc(header, 12, len, "ANIM") ||
-                containsFourCc(header, 12, len, "ANMF")
-            return Triple("webp", "image/webp", animated)
+            return Triple("webp", "image/webp", sniffIsAnimated(header))
         }
         if (len >= 8 &&
             (header[0].toInt() and 0xFF) == 0x89 &&
@@ -347,14 +403,18 @@ object SharedMediaCloudSync {
                 )
             ).await()
 
-            var idx = 0
-            while (idx < totalChunks) {
-                val start = idx * CHUNK_SIZE_BYTES
-                val end = minOf(plainBytes.size, start + CHUNK_SIZE_BYTES)
-                val slice = plainBytes.copyOfRange(start, end)
-                val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
-                ref.child("chunks/$idx").setValue(b64).await()
-                idx++
+            val uploadSem = Semaphore(UPLOAD_PARALLELISM)
+            coroutineScope {
+                (0 until totalChunks).map { idx ->
+                    async {
+                        uploadSem.withPermit {
+                            val start = idx * CHUNK_SIZE_BYTES
+                            val end = minOf(plainBytes.size, start + CHUNK_SIZE_BYTES)
+                            val b64 = Base64.encodeToString(plainBytes, start, end - start, Base64.NO_WRAP)
+                            ref.child("chunks/$idx").setValue(b64).await()
+                        }
+                    }
+                }.awaitAll()
             }
 
             ref.child("meta/ready").setValue(true).await()
@@ -417,18 +477,52 @@ object SharedMediaCloudSync {
         context: Context,
         rawUrl: String,
         viewerUid: String
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> {
         val trimmed = rawUrl.trim()
         if (!isSharedMediaUri(trimmed)) {
-            return@withContext Result.success(trimmed)
+            return Result.success(trimmed)
         }
         val appCtx = context.applicationContext
         val mediaId = mediaIdFromUri(trimmed)
         val ext = extFromUri(trimmed)
         val guessedCat = inferCategory(trimmed)
 
+        LocalMediaVault.findEntryCached(mediaId, ext)?.let { cached ->
+            missingMediaIds.remove(mediaId)
+            return Result.success(LocalMediaVault.buildVaultUri(cached.category, cached.mediaId, cached.ext))
+        }
+        if (mediaId in missingMediaIds) {
+            return Result.failure(IllegalStateException(CLEARED_MARKER))
+        }
+
+        // Gộp các yêu cầu tải trùng cùng 1 mediaId (VD: bubble + quote thumbnail + trình xem ảnh)
+        inFlightResolves[mediaId]?.let { existingJob ->
+            return existingJob.await()
+        }
+
+        val deferred = syncScope.async {
+            resolveVaultUriInternal(appCtx, mediaId, ext, guessedCat, viewerUid)
+        }
+        val raced = inFlightResolves.putIfAbsent(mediaId, deferred)
+        if (raced != null) {
+            deferred.cancel()
+            return raced.await()
+        }
+        deferred.invokeOnCompletion { inFlightResolves.remove(mediaId, deferred) }
+        return deferred.await()
+    }
+
+    private suspend fun resolveVaultUriInternal(
+        appCtx: Context,
+        mediaId: String,
+        ext: String,
+        guessedCat: VaultCategory,
+        viewerUid: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        LocalMediaVault.ensureIndexLoaded(appCtx)
         val existing = LocalMediaVault.findEntry(appCtx, mediaId, ext, guessedCat)
         if (existing != null) {
+            missingMediaIds.remove(mediaId)
             return@withContext Result.success(LocalMediaVault.buildVaultUri(existing.category, existing.mediaId, existing.ext))
         }
 
@@ -439,12 +533,13 @@ object SharedMediaCloudSync {
         try {
             var metaSnap = ref.child("meta").get().await()
             var attempts = 0
-            while ((!metaSnap.exists() || metaSnap.child("ready").getValue(Boolean::class.java) != true) && attempts < 8) {
-                delay(450L)
+            while ((!metaSnap.exists() || metaSnap.child("ready").getValue(Boolean::class.java) != true) && attempts < 6) {
+                delay(350L)
                 metaSnap = ref.child("meta").get().await()
                 attempts++
             }
             if (!metaSnap.exists()) {
+                missingMediaIds.add(mediaId)
                 return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
             }
             if (metaSnap.child("ready").getValue(Boolean::class.java) != true) {
@@ -453,21 +548,41 @@ object SharedMediaCloudSync {
 
             val totalChunks = (metaSnap.child("totalChunks").value as? Number)?.toInt() ?: 0
             if (totalChunks <= 0) {
+                missingMediaIds.add(mediaId)
                 return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
             }
+            val expectedSize = ((metaSnap.child("sizeBytes").value as? Number)?.toLong() ?: (totalChunks * CHUNK_SIZE_BYTES).toLong())
+                .coerceIn(16L * 1024L, MAX_MEDIA_FILE_BYTES)
+                .toInt()
             val finalCat = VaultCategory.fromFolder(metaSnap.child("category").getValue(String::class.java).orEmpty().ifBlank { guessedCat.folder })
             val finalExt = metaSnap.child("ext").getValue(String::class.java).orEmpty().ifBlank { ext }
 
-            val baos = ByteArrayOutputStream()
-            for (idx in 0 until totalChunks) {
-                val b64 = ref.child("chunks/$idx").get().await().getValue(String::class.java)
-                    ?: return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
-                baos.write(Base64.decode(b64, Base64.DEFAULT))
+            val downloadSem = Semaphore(DOWNLOAD_PARALLELISM)
+            val decodedChunks = coroutineScope {
+                (0 until totalChunks).map { idx ->
+                    async {
+                        downloadSem.withPermit {
+                            val b64 = ref.child("chunks/$idx").get().await().getValue(String::class.java)
+                                ?: return@withPermit null
+                            Base64.decode(b64, Base64.DEFAULT)
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            val baos = ByteArrayOutputStream(expectedSize)
+            for (chunk in decodedChunks) {
+                if (chunk == null) {
+                    missingMediaIds.add(mediaId)
+                    return@withContext Result.failure(IllegalStateException(CLEARED_MARKER))
+                }
+                baos.write(chunk)
             }
             val plainBytes = baos.toByteArray()
 
             LocalMediaVault.saveEncrypted(appCtx, finalCat, mediaId, finalExt, plainBytes)
                 .getOrElse { return@withContext Result.failure(it) }
+            missingMediaIds.remove(mediaId)
 
             if (viewerUid.isNotBlank()) {
                 val recipients = metaSnap.child("recipients").children.mapNotNull { c ->

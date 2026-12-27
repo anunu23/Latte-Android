@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -945,6 +948,19 @@ internal fun ChatInfoModalSheet(
     if (showRenameDialog) {
         var nameInput by remember { mutableStateOf(meta?.groupName?.takeIf { it.isNotBlank() } ?: conversation.groupName) }
         ExpressiveZoomDialog(onDismissRequest = { showRenameDialog = false }, maxWidthDp = 340) { dismiss ->
+            val dialogFocus = LocalFocusManager.current
+            val dialogKeyboard = LocalSoftwareKeyboardController.current
+            val closeDialogClean: () -> Unit = {
+                dialogFocus.clearFocus(force = true)
+                dialogKeyboard?.hide()
+                dismiss()
+            }
+            DisposableEffect(Unit) {
+                onDispose {
+                    dialogFocus.clearFocus(force = true)
+                    dialogKeyboard?.hide()
+                }
+            }
             Card(
                 shape = RoundedCornerShape(26.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -961,13 +977,13 @@ internal fun ChatInfoModalSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = dismiss) { Text("Hủy") }
+                        TextButton(onClick = closeDialogClean) { Text("Hủy") }
                         Spacer(modifier = Modifier.width(6.dp))
                         Button(
                             enabled = nameInput.isNotBlank(),
                             onClick = {
                                 onRenameGroup(nameInput.trim())
-                                dismiss()
+                                closeDialogClean()
                             },
                             shape = RoundedCornerShape(50)
                         ) { Text("Lưu") }
@@ -980,6 +996,19 @@ internal fun ChatInfoModalSheet(
     nicknameTarget?.let { target ->
         var nickInput by remember(target.uid) { mutableStateOf(nicknames[target.uid].orEmpty()) }
         ExpressiveZoomDialog(onDismissRequest = { nicknameTarget = null }, maxWidthDp = 340) { dismiss ->
+            val dialogFocus = LocalFocusManager.current
+            val dialogKeyboard = LocalSoftwareKeyboardController.current
+            val closeDialogClean: () -> Unit = {
+                dialogFocus.clearFocus(force = true)
+                dialogKeyboard?.hide()
+                dismiss()
+            }
+            DisposableEffect(Unit) {
+                onDispose {
+                    dialogFocus.clearFocus(force = true)
+                    dialogKeyboard?.hide()
+                }
+            }
             Card(
                 shape = RoundedCornerShape(26.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -1001,12 +1030,12 @@ internal fun ChatInfoModalSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = dismiss) { Text("Hủy") }
+                        TextButton(onClick = closeDialogClean) { Text("Hủy") }
                         Spacer(modifier = Modifier.width(6.dp))
                         Button(
                             onClick = {
                                 onSetNickname(target.uid, target.displayName, nickInput.trim())
-                                dismiss()
+                                closeDialogClean()
                             },
                             shape = RoundedCornerShape(50)
                         ) { Text("Lưu") }

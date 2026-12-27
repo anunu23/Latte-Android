@@ -694,6 +694,7 @@ fun LatteAppRoot(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             AnimatedContent(
                                 targetState = if (inDetailChatRoom) activeChatConv else null,
+                                contentKey = { it?.id },
                                 transitionSpec = {
                                     GoogleWindowTransitions.topBarTransition(
                                         drillingIn = targetState != null,

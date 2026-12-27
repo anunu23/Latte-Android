@@ -6,7 +6,13 @@ import android.util.Base64
 import com.google.firebase.FirebaseApp
 import com.google.firebase.database.FirebaseDatabase
 import com.google.samples.latte.model.MusicTrack
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -16,6 +22,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Đồng bộ tệp nhạc nội bộ (MP3, AAC, M4A, OPUS, OGG) giữa 2 người dùng trên gói Firebase Spark
@@ -31,8 +39,13 @@ object SharedAudioCloudSync {
     private const val EXPIRE_AFTER_MS = 24L * 60L * 60L * 1000L
     private const val CHUNK_SIZE_BYTES = 180 * 1024 // 180 KB raw ~ 240 KB Base64 / chunk
     const val MAX_AUDIO_FILE_BYTES = 12L * 1024L * 1024L // 12 MB
+    private const val UPLOAD_BATCH_SIZE = 3
+    private const val DOWNLOAD_BATCH_SIZE = 4
     private const val DEFAULT_RTDB_URL =
         "https://latte-ad19f-default-rtdb.asia-southeast1.firebasedatabase.app"
+
+    private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightDownloads = ConcurrentHashMap<String, Deferred<Result<Uri>>>()
 
     fun isSharedAudioUri(url: String): Boolean =
         url.trim().startsWith(URI_SCHEME, ignoreCase = true)
@@ -183,22 +196,34 @@ object SharedAudioCloudSync {
                 )
             ).await()
 
+            val uploadedCounter = AtomicInteger(0)
             FileInputStream(destFile).use { fis ->
-                val chunkBuf = ByteArray(CHUNK_SIZE_BYTES)
-                var idx = 0
-                while (idx < totalChunks) {
-                    var offset = 0
-                    while (offset < CHUNK_SIZE_BYTES) {
-                        val read = fis.read(chunkBuf, offset, CHUNK_SIZE_BYTES - offset)
-                        if (read <= 0) break
-                        offset += read
+                var nextIdx = 0
+                while (nextIdx < totalChunks) {
+                    val batch = mutableListOf<Pair<Int, String>>()
+                    while (batch.size < UPLOAD_BATCH_SIZE && nextIdx < totalChunks) {
+                        val chunkBuf = ByteArray(CHUNK_SIZE_BYTES)
+                        var offset = 0
+                        while (offset < CHUNK_SIZE_BYTES) {
+                            val read = fis.read(chunkBuf, offset, CHUNK_SIZE_BYTES - offset)
+                            if (read <= 0) break
+                            offset += read
+                        }
+                        if (offset <= 0) break
+                        val b64 = Base64.encodeToString(chunkBuf, 0, offset, Base64.NO_WRAP)
+                        batch.add(nextIdx to b64)
+                        nextIdx++
                     }
-                    if (offset <= 0) break
-                    val payloadBytes = if (offset == chunkBuf.size) chunkBuf else chunkBuf.copyOf(offset)
-                    val b64 = Base64.encodeToString(payloadBytes, Base64.NO_WRAP)
-                    ref.child("chunks/$idx").setValue(b64).await()
-                    idx++
-                    onProgress(((idx * 100) / totalChunks).coerceIn(1, 99))
+                    if (batch.isEmpty()) break
+                    coroutineScope {
+                        batch.map { (idx, b64) ->
+                            async {
+                                ref.child("chunks/$idx").setValue(b64).await()
+                                val done = uploadedCounter.incrementAndGet()
+                                onProgress(((done * 100) / totalChunks).coerceIn(1, 99))
+                            }
+                        }.awaitAll()
+                    }
                 }
             }
 
@@ -236,22 +261,43 @@ object SharedAudioCloudSync {
         context: Context,
         rawUrl: String,
         onProgress: (Int) -> Unit = {}
-    ): Result<Uri> = withContext(Dispatchers.IO) {
+    ): Result<Uri> {
         val trimmed = rawUrl.trim()
         if (!isSharedAudioUri(trimmed)) {
-            return@withContext Result.success(Uri.parse(trimmed))
+            return Result.success(Uri.parse(trimmed))
         }
-
         val appCtx = context.applicationContext
         val targetFile = localCacheFile(appCtx, trimmed)
         if (targetFile.exists() && targetFile.length() > 0L) {
+            return Result.success(Uri.fromFile(targetFile))
+        }
+        val audioId = audioIdFromUri(trimmed)
+        inFlightDownloads[audioId]?.let { existingJob ->
+            return existingJob.await()
+        }
+        val deferred = audioScope.async {
+            resolvePlayableUriInternal(appCtx, audioId, targetFile, onProgress)
+        }
+        val raced = inFlightDownloads.putIfAbsent(audioId, deferred)
+        if (raced != null) {
+            deferred.cancel()
+            return raced.await()
+        }
+        deferred.invokeOnCompletion { inFlightDownloads.remove(audioId, deferred) }
+        return deferred.await()
+    }
+
+    private suspend fun resolvePlayableUriInternal(
+        appCtx: Context,
+        audioId: String,
+        targetFile: File,
+        onProgress: (Int) -> Unit
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        if (targetFile.exists() && targetFile.length() > 0L) {
             return@withContext Result.success(Uri.fromFile(targetFile))
         }
-
         val db = getDatabase(appCtx)
             ?: return@withContext Result.failure(IllegalStateException("Chưa kết nối Firebase để tải tệp nhạc."))
-
-        val audioId = audioIdFromUri(trimmed)
         val ref = db.getReference("shared_audio/$audioId")
 
         try {
@@ -279,21 +325,38 @@ object SharedAudioCloudSync {
                 return@withContext Result.failure(IllegalStateException("Dữ liệu tệp nhạc không hợp lệ."))
             }
 
-            val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
-            BufferedOutputStream(FileOutputStream(tmpFile)).use { bos ->
-                for (idx in 0 until totalChunks) {
-                    val b64 = ref.child("chunks/$idx").get().await().getValue(String::class.java)
-                        ?: run {
-                            tmpFile.delete()
-                            return@withContext Result.failure(
-                                IllegalStateException("Thiếu mảnh dữ liệu âm thanh (#$idx).")
-                            )
+            val tmpFile = File(targetFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
+            try {
+                BufferedOutputStream(FileOutputStream(tmpFile), 64 * 1024).use { bos ->
+                    var batchStart = 0
+                    while (batchStart < totalChunks) {
+                        val batchEnd = minOf(totalChunks, batchStart + DOWNLOAD_BATCH_SIZE)
+                        val decodedBatch = coroutineScope {
+                            (batchStart until batchEnd).map { idx ->
+                                async {
+                                    val b64 = ref.child("chunks/$idx").get().await().getValue(String::class.java)
+                                        ?: return@async idx to null
+                                    idx to Base64.decode(b64, Base64.DEFAULT)
+                                }
+                            }.awaitAll()
                         }
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    bos.write(bytes)
-                    onProgress((((idx + 1) * 100) / totalChunks).coerceIn(1, 99))
+                        for ((idx, bytes) in decodedBatch) {
+                            if (bytes == null) {
+                                tmpFile.delete()
+                                return@withContext Result.failure(
+                                    IllegalStateException("Thiếu mảnh dữ liệu âm thanh (#$idx).")
+                                )
+                            }
+                            bos.write(bytes)
+                        }
+                        batchStart = batchEnd
+                        onProgress(((batchStart * 100) / totalChunks).coerceIn(1, 99))
+                    }
+                    bos.flush()
                 }
-                bos.flush()
+            } catch (e: Exception) {
+                tmpFile.delete()
+                throw e
             }
 
             if (targetFile.exists()) targetFile.delete()

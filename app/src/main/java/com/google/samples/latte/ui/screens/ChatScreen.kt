@@ -2886,6 +2886,7 @@ private fun KeyboardAwareChatInput(
                         inputType = InputType.TYPE_CLASS_TEXT or
                             InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                             InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                         setTextColor(textColorArgb)
                         includeFontPadding = false
