@@ -10,6 +10,7 @@ import com.google.samples.latte.data.AuthRepository
 import com.google.samples.latte.data.LatteRepository
 import com.google.samples.latte.data.LocalStateStorage
 import com.google.samples.latte.model.ChatConversation
+import com.google.samples.latte.model.ChatMessage
 import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
@@ -569,14 +570,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mediaUrl: String,
         stickerEmoji: String,
         stickerLabel: String,
-        track: MusicTrack?
+        track: MusicTrack?,
+        replyToMessage: ChatMessage? = null
     ) {
         val user = currentUser.value ?: return
-        if (type == MessageType.IMAGE &&
-            (mediaUrl.startsWith("content://") || mediaUrl.startsWith("file://"))
-        ) {
+        val isLocalUri = mediaUrl.startsWith("content://") || mediaUrl.startsWith("file://")
+        if ((type == MessageType.IMAGE || type == MessageType.STICKER) && isLocalUri) {
             viewModelScope.launch {
-                val encoded = ImageUploadEncoder.encodeChatImageUri(getApplication(), mediaUrl)
+                val encoded = if (type == MessageType.STICKER) {
+                    ImageUploadEncoder.encodeStickerUri(getApplication(), mediaUrl)
+                } else {
+                    ImageUploadEncoder.encodeChatImageUri(getApplication(), mediaUrl)
+                }
                 if (encoded.isBlank()) {
                     _snackbarMessage.value = "Không đọc được ảnh đã chọn"
                     return@launch
@@ -589,7 +594,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mediaUrl = encoded,
                     stickerEmoji = stickerEmoji,
                     stickerLabel = stickerLabel,
-                    attachedTrack = track
+                    attachedTrack = track,
+                    replyToMessage = replyToMessage
                 )
             }
         } else {
@@ -601,7 +607,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mediaUrl = mediaUrl,
                 stickerEmoji = stickerEmoji,
                 stickerLabel = stickerLabel,
-                attachedTrack = track
+                attachedTrack = track,
+                replyToMessage = replyToMessage
             )
             if (type == MessageType.VIDEO && repository.isCloudMode && mediaUrl.startsWith("content://")) {
                 _snackbarMessage.value = "Video từ máy hiện chỉ xem được trên thiết bị của bạn (cần Firebase Storage để gửi qua mạng)."

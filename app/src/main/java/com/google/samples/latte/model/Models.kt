@@ -172,6 +172,11 @@ data class ChatMessage(
     val inviteId: String? = null,
     val inviteStatus: String = "",
     val inviteExpiresAtEpochMs: Long = 0L,
+    val replyToMessageId: String? = null,
+    val replyToSenderUid: String = "",
+    val replyToSenderName: String = "",
+    val replyToPreview: String = "",
+    val replyToType: String = "",
     val createdAtEpochMs: Long = System.currentTimeMillis()
 )
 

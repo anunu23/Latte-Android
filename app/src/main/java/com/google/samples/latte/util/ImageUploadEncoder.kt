@@ -38,6 +38,55 @@ object ImageUploadEncoder {
     suspend fun encodeChatImageUri(context: Context, rawUrl: String): String =
         encodeIfLocalUri(context, rawUrl, maxDimensionPx = 760, quality = 62, maxBytes = 160_000)
 
+    suspend fun encodeStickerUri(context: Context, rawUrl: String): String =
+        withContext(Dispatchers.IO) {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) return@withContext ""
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("data:image/", ignoreCase = true)
+            ) {
+                return@withContext trimmed
+            }
+            if (!trimmed.startsWith("content://", ignoreCase = true) &&
+                !trimmed.startsWith("file://", ignoreCase = true)
+            ) {
+                return@withContext ""
+            }
+            val uri = try { Uri.parse(trimmed) } catch (_: Exception) { return@withContext "" }
+            val bitmap = decodeScaledBitmap(context, uri, 280) ?: return@withContext ""
+            try {
+                val resized = ensureMaxDimension(bitmap, 280)
+                val baos = ByteArrayOutputStream()
+                val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                resized.compress(fmt, 78, baos)
+                var bytes = baos.toByteArray()
+                var mime = "image/webp"
+                if (bytes.size > 95_000) {
+                    baos.reset()
+                    resized.compress(fmt, 55, baos)
+                    bytes = baos.toByteArray()
+                }
+                if (bytes.isEmpty()) {
+                    baos.reset()
+                    resized.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+                    bytes = baos.toByteArray()
+                    mime = "image/jpeg"
+                }
+                if (resized !== bitmap) resized.recycle()
+                bitmap.recycle()
+                "data:$mime;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
+            } catch (_: Exception) {
+                try { bitmap.recycle() } catch (_: Exception) {}
+                ""
+            }
+        }
+
     suspend fun encodeIfLocalUri(
         context: Context,
         rawUrl: String,

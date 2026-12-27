@@ -1607,6 +1607,11 @@ class LatteRepository(context: Context) {
             inviteId = child.child("inviteId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
             inviteStatus = child.child("inviteStatus").getValue(String::class.java).orEmpty(),
             inviteExpiresAtEpochMs = (child.child("inviteExpiresAtEpochMs").value as? Number)?.toLong() ?: 0L,
+            replyToMessageId = child.child("replyToMessageId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+            replyToSenderUid = child.child("replyToSenderUid").getValue(String::class.java).orEmpty(),
+            replyToSenderName = child.child("replyToSenderName").getValue(String::class.java).orEmpty(),
+            replyToPreview = child.child("replyToPreview").getValue(String::class.java).orEmpty(),
+            replyToType = child.child("replyToType").getValue(String::class.java).orEmpty(),
             createdAtEpochMs = (child.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L
         )
     }
@@ -2915,6 +2920,19 @@ class LatteRepository(context: Context) {
             }
     }
 
+    private fun buildCompactReplyPreview(msg: ChatMessage): String {
+        if (msg.isRecalled) return "Tin nhắn đã được thu hồi"
+        return when (msg.type) {
+            MessageType.TEXT -> msg.text.replace('\n', ' ').trim().take(120)
+            MessageType.IMAGE -> if (msg.text.isNotBlank()) "📷 ${msg.text.take(80)}" else "📷 Hình ảnh"
+            MessageType.VIDEO -> "🎬 Video"
+            MessageType.STICKER -> if (msg.stickerEmoji.isNotBlank()) "${msg.stickerEmoji} Nhãn dán: ${msg.stickerLabel}" else "🧩 Sticker: ${msg.stickerLabel.ifBlank { "Nhãn dán" }}"
+            MessageType.GIF -> "GIF • ${msg.text.ifBlank { "Ảnh động" }}"
+            MessageType.MUSIC_SYNC -> "🎵 ${msg.attachedTrack?.title ?: msg.text.ifBlank { "Bài hát" }}"
+            MessageType.SYSTEM -> msg.text.take(100)
+        }
+    }
+
     fun sendMessage(
         conversationId: String,
         sender: UserProfile,
@@ -2929,12 +2947,14 @@ class LatteRepository(context: Context) {
         inviteStatus: String = "",
         inviteExpiresAtEpochMs: Long = 0L,
         customMsgId: String? = null,
-        bumpUnreadForPartner: Boolean = true
+        bumpUnreadForPartner: Boolean = true,
+        replyToMessage: ChatMessage? = null
     ) {
         val now = System.currentTimeMillis() + _serverClockOffsetMs.value
         val msgId = customMsgId?.takeIf { it.isNotBlank() }
             ?: "msg_${now}_${UUID.randomUUID().toString().take(6)}"
         val safeSender = sender.copy(email = "")
+        val replyPreviewText = replyToMessage?.let { buildCompactReplyPreview(it) }.orEmpty()
         val message = ChatMessage(
             id = msgId,
             conversationId = conversationId,
@@ -2949,6 +2969,11 @@ class LatteRepository(context: Context) {
             inviteId = inviteId,
             inviteStatus = inviteStatus,
             inviteExpiresAtEpochMs = inviteExpiresAtEpochMs,
+            replyToMessageId = replyToMessage?.id,
+            replyToSenderUid = replyToMessage?.sender?.uid.orEmpty(),
+            replyToSenderName = replyToMessage?.sender?.displayName.orEmpty(),
+            replyToPreview = replyPreviewText,
+            replyToType = replyToMessage?.type?.name.orEmpty(),
             createdAtEpochMs = now
         )
         seenMessageIds.add(msgId)
@@ -2967,7 +2992,7 @@ class LatteRepository(context: Context) {
             MessageType.TEXT -> text
             MessageType.IMAGE -> "📷 Đã gửi một hình ảnh"
             MessageType.VIDEO -> "🎬 Đã gửi một video"
-            MessageType.STICKER -> "$stickerEmoji Nhãn dán: $stickerLabel"
+            MessageType.STICKER -> if (stickerEmoji.isNotBlank()) "$stickerEmoji Nhãn dán: $stickerLabel" else "🧩 Sticker: ${stickerLabel.ifBlank { "Nhãn dán" }}"
             MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
             MessageType.MUSIC_SYNC -> if (inviteStatus == "PENDING") {
                 "🎧 Mời nghe chung: ${attachedTrack?.title.orEmpty()}"
@@ -3009,8 +3034,8 @@ class LatteRepository(context: Context) {
                 now = now,
                 onFailed = {
                     if (trackSending) _sendingMessageIds.update { it - msgId }
-                }
-            ) {
+                },
+                onReady = {
                 try {
                     val msgMap = mutableMapOf<String, Any?>(
                         "id" to msgId,
@@ -3028,6 +3053,11 @@ class LatteRepository(context: Context) {
                         "inviteId" to (inviteId ?: ""),
                         "inviteStatus" to inviteStatus,
                         "inviteExpiresAtEpochMs" to inviteExpiresAtEpochMs,
+                        "replyToMessageId" to (replyToMessage?.id ?: ""),
+                        "replyToSenderUid" to replyToMessage?.sender?.uid.orEmpty(),
+                        "replyToSenderName" to replyToMessage?.sender?.displayName.orEmpty(),
+                        "replyToPreview" to replyPreviewText,
+                        "replyToType" to replyToMessage?.type?.name.orEmpty(),
                         "createdAtEpochMs" to now
                     )
                     attachedTrack?.let { msgMap["attachedTrack"] = trackToMap(it) }
@@ -3081,6 +3111,7 @@ class LatteRepository(context: Context) {
                     reportSyncError("gửi tin nhắn", e)
                 }
             }
+            )
         } else {
             persistDemoIfNeeded()
         }
@@ -3370,7 +3401,7 @@ class LatteRepository(context: Context) {
             MessageType.TEXT -> text
             MessageType.IMAGE -> if (text.isNotBlank()) "📷 $text" else "📷 Đã gửi một hình ảnh"
             MessageType.VIDEO -> "🎬 Đã gửi một video"
-            MessageType.STICKER -> "$stickerEmoji Nhãn dán: $stickerLabel"
+            MessageType.STICKER -> if (stickerEmoji.isNotBlank()) "$stickerEmoji Nhãn dán: $stickerLabel" else "🧩 Sticker: ${stickerLabel.ifBlank { "Nhãn dán" }}"
             MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
             MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
             MessageType.SYSTEM -> text

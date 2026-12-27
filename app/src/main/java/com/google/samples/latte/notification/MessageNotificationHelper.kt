@@ -84,7 +84,7 @@ object MessageNotificationHelper {
         MessageType.TEXT -> message.text
         MessageType.IMAGE -> if (message.text.isNotBlank()) "📷 ${message.text}" else "📷 Đã gửi một hình ảnh"
         MessageType.VIDEO -> "🎬 Đã gửi một video"
-        MessageType.STICKER -> "${message.stickerEmoji} Nhãn dán: ${message.stickerLabel}"
+        MessageType.STICKER -> if (message.stickerEmoji.isNotBlank()) "${message.stickerEmoji} Nhãn dán: ${message.stickerLabel}" else "🧩 Nhãn dán: ${message.stickerLabel.ifBlank { "Sticker" }}"
         MessageType.GIF -> "GIF • ${message.text.ifBlank { "Ảnh động" }}"
         MessageType.MUSIC_SYNC -> "🎧 Chia sẻ bài hát: ${message.attachedTrack?.title ?: message.text}"
         MessageType.SYSTEM -> message.text

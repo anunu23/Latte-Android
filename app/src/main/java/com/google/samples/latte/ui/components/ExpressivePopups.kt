@@ -186,10 +186,12 @@ fun ExpressiveZoomAlertDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = dismiss) {
-                        Text(dismissText)
+                    if (dismissText.isNotBlank()) {
+                        TextButton(onClick = dismiss) {
+                            Text(dismissText)
+                        }
+                        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
                     }
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
                     TextButton(
                         onClick = {
                             onConfirm()

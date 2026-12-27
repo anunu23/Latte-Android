@@ -919,7 +919,7 @@ fun LatteAppRoot(
                                     activeChatConvId = conv?.id
                                     conv?.let { vm.repository.markConversationRead(it.id) }
                                 },
-                                onSendMessage = { convId, type, text, mediaUrl, sEmoji, sLabel, track ->
+                                onSendMessage = { convId, type, text, mediaUrl, sEmoji, sLabel, track, replyTo ->
                                     vm.sendChatMessage(
                                         convId = convId,
                                         type = type,
@@ -927,7 +927,8 @@ fun LatteAppRoot(
                                         mediaUrl = mediaUrl,
                                         stickerEmoji = sEmoji,
                                         stickerLabel = sLabel,
-                                        track = track
+                                        track = track,
+                                        replyToMessage = replyTo
                                     )
                                 },
                                 onToggleReaction = { convId, msgId, emoji ->

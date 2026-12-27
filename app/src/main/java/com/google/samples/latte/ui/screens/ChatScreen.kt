@@ -1,12 +1,17 @@
 package com.google.samples.latte.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -25,6 +30,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -32,7 +41,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +76,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.EmojiEmotions
@@ -76,6 +88,8 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
@@ -113,12 +127,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -174,7 +196,8 @@ fun ChatScreen(
         mediaUrl: String,
         stickerEmoji: String,
         stickerLabel: String,
-        track: MusicTrack?
+        track: MusicTrack?,
+        replyTo: ChatMessage?
     ) -> Unit,
     onToggleReaction: (convId: String, msgId: String, emoji: String) -> Unit,
     onRecallMessage: (convId: String, msgId: String) -> Unit = { _, _ -> },
@@ -322,8 +345,8 @@ fun ChatScreen(
                     openMusicSheetExternalTrigger = openMusicSheetExternalTrigger,
                     onConsumedMusicSheetTrigger = onConsumedMusicSheetTrigger,
                     isResolvingLink = isResolvingLink,
-                    onSendMessage = { type, text, mediaUrl, sEmoji, sLabel, track ->
-                        onSendMessage(latestDisplayConv.id, type, text, mediaUrl, sEmoji, sLabel, track)
+                    onSendMessage = { type, text, mediaUrl, sEmoji, sLabel, track, replyTo ->
+                        onSendMessage(latestDisplayConv.id, type, text, mediaUrl, sEmoji, sLabel, track, replyTo)
                     },
                     onToggleReaction = { msgId, emoji ->
                         onToggleReaction(latestDisplayConv.id, msgId, emoji)
@@ -638,7 +661,8 @@ private fun ChatRoomView(
         mediaUrl: String,
         stickerEmoji: String,
         stickerLabel: String,
-        track: MusicTrack?
+        track: MusicTrack?,
+        replyTo: ChatMessage?
     ) -> Unit,
     onToggleReaction: (msgId: String, emoji: String) -> Unit,
     onRecallMessage: (msgId: String) -> Unit = {},
@@ -662,8 +686,30 @@ private fun ChatRoomView(
     var showMusicSyncSheet by remember { mutableStateOf(false) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
-    var reactionTargetMsgId by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val chatScope = rememberCoroutineScope()
+    val inputFocusRequester = remember { FocusRequester() }
+    var menuTargetMsgId by remember { mutableStateOf<String?>(null) }
     var recallConfirmMsgId by remember { mutableStateOf<String?>(null) }
+    var replyTargetMsg by remember(conversation.id) { mutableStateOf<ChatMessage?>(null) }
+    var infoTargetMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var highlightedMsgId by remember { mutableStateOf<String?>(null) }
+    var mediaConfigVersion by remember { mutableIntStateOf(0) }
+
+    val startReplyingTo: (ChatMessage) -> Unit = { target ->
+        replyTargetMsg = target
+        try {
+            inputFocusRequester.requestFocus()
+        } catch (_: Exception) {
+        }
+    }
+
+    LaunchedEffect(highlightedMsgId) {
+        if (highlightedMsgId != null) {
+            delay(1400L)
+            highlightedMsgId = null
+        }
+    }
     val isPartnerTyping = convMeta?.typingByUid?.get(conversation.partner.uid) == true
     val partnerDeliveredAt = convMeta?.deliveredAtByUid?.get(conversation.partner.uid) ?: 0L
     val partnerSeenAt = convMeta?.seenAtByUid?.get(conversation.partner.uid) ?: 0L
@@ -726,13 +772,13 @@ private fun ChatRoomView(
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        uri?.let { onSendMessage(MessageType.IMAGE, "", it.toString(), "", "", null) }
+        uri?.let { onSendMessage(MessageType.IMAGE, "", it.toString(), "", "", null, replyTargetMsg); replyTargetMsg = null }
     }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        uri?.let { onSendMessage(MessageType.VIDEO, "Video chia sẻ", it.toString(), "", "", null) }
+        uri?.let { onSendMessage(MessageType.VIDEO, "Video chia sẻ", it.toString(), "", "", null, replyTargetMsg); replyTargetMsg = null }
     }
 
     Column(
@@ -804,11 +850,60 @@ private fun ChatRoomView(
                     ChatMessageBubble(
                     message = msg,
                     isMe = isMe,
+                    currentUserUid = currentUser.uid,
                     partner = conversation.partner,
                     receiptStatus = receiptStatus,
+                    allMessages = messages,
+                    isHighlighted = highlightedMsgId == msg.id,
+                    isMenuExpanded = menuTargetMsgId == msg.id,
+                    onDismissMenu = {
+                        if (menuTargetMsgId == msg.id) menuTargetMsgId = null
+                    },
                     onLongPress = {
                         if (!msg.isRecalled && msg.type != MessageType.SYSTEM) {
-                            reactionTargetMsgId = msg.id
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menuTargetMsgId = msg.id
+                        }
+                    },
+                    onToggleReaction = { emoji ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleReaction(msg.id, emoji)
+                        menuTargetMsgId = null
+                    },
+                    onReplyAction = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        menuTargetMsgId = null
+                        startReplyingTo(msg)
+                    },
+                    onSwipeReply = {
+                        startReplyingTo(msg)
+                    },
+                    onCopyAction = { copyText ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Latte", copyText))
+                        Toast.makeText(context, "Đã sao chép tin nhắn", Toast.LENGTH_SHORT).show()
+                        menuTargetMsgId = null
+                    },
+                    onRecallAction = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        menuTargetMsgId = null
+                        recallConfirmMsgId = msg.id
+                    },
+                    onInfoAction = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        menuTargetMsgId = null
+                        infoTargetMsg = msg
+                    },
+                    onReplyQuoteClick = { originalId ->
+                        val idx = messages.indexOfFirst { it.id == originalId }
+                        if (idx >= 0) {
+                            chatScope.launch {
+                                listState.animateScrollToItem(idx)
+                                highlightedMsgId = originalId
+                            }
+                        } else {
+                            Toast.makeText(context, "Không tìm thấy tin nhắn gốc", Toast.LENGTH_SHORT).show()
                         }
                     },
                     serverClockOffsetMs = serverClockOffsetMs,
@@ -887,6 +982,92 @@ private fun ChatRoomView(
                     )
                 }
 
+                AnimatedVisibility(
+                    visible = replyTargetMsg != null,
+                    enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+                ) {
+                    replyTargetMsg?.let { target ->
+                        val targetLabel = if (target.sender.uid == currentUser.uid) {
+                            "Đang trả lời chính bạn"
+                        } else {
+                            "Đang trả lời ${target.sender.displayName}"
+                        }
+                        val targetPreview = formatChatReplySnippet(target)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                if (!target.isRecalled && target.mediaUrl.isNotBlank() &&
+                                    (target.type == MessageType.IMAGE || target.type == MessageType.GIF || target.type == MessageType.STICKER)
+                                ) {
+                                    AsyncImage(
+                                        model = target.mediaUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                } else if (!target.isRecalled && target.type == MessageType.MUSIC_SYNC && target.attachedTrack != null) {
+                                    MusicTrackCover(
+                                        track = target.attachedTrack,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = targetLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = targetPreview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { replyTargetMsg = null },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Huỷ trả lời",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
@@ -896,105 +1077,36 @@ private fun ChatRoomView(
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        placeholder = { Text("Nhắn tin (giữ tin nhắn để thả cảm xúc / thu hồi)...") },
+                        placeholder = {
+                            Text(
+                                text = replyTargetMsg?.let {
+                                    if (it.sender.uid == currentUser.uid) "Trả lời chính bạn..."
+                                    else "Trả lời ${it.sender.displayName}..."
+                                } ?: "Nhắn tin (vuốt để trả lời, giữ để mở menu)...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         shape = RoundedCornerShape(26.dp),
                         maxLines = 4,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(inputFocusRequester)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     FilledTonalIconButton(
                         enabled = inputText.isNotBlank(),
                         onClick = {
                             val textToSend = inputText.trim()
+                            val currentReply = replyTargetMsg
                             onTypingChanged(false)
                             inputText = ""
-                            onSendMessage(MessageType.TEXT, textToSend, "", "", "", null)
+                            replyTargetMsg = null
+                            onSendMessage(MessageType.TEXT, textToSend, "", "", "", null, currentReply)
                         },
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Gửi")
-                    }
-                }
-            }
-        }
-    }
-
-    reactionTargetMsgId?.let { targetId ->
-        val targetMsg = messages.find { it.id == targetId }
-        val canRecall = targetMsg != null && targetMsg.sender.uid == currentUser.uid && !targetMsg.isRecalled
-        ExpressiveZoomDialog(
-            onDismissRequest = { reactionTargetMsgId = null },
-            dimAlpha = 0.28f,
-            maxWidthDp = 360
-        ) { dismiss ->
-            Surface(
-                shape = RoundedCornerShape(if (canRecall) 26.dp else 50.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = 6.dp,
-                shadowElevation = 10.dp
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf("❤️", "😂", "😮", "🥹", "🔥", "🎧").forEach { emoji ->
-                            val emojiInteraction = remember { MutableInteractionSource() }
-                            Surface(
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleReaction(targetId, emoji)
-                                    dismiss()
-                                },
-                                interactionSource = emojiInteraction,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .expressivePressScale(emojiInteraction, pressedScale = 0.84f)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(text = emoji, fontSize = 22.sp)
-                                }
-                            }
-                        }
-                    }
-                    if (canRecall) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                        Surface(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                recallConfirmMsgId = targetId
-                                dismiss()
-                            },
-                            color = Color.Transparent,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Undo,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Thu hồi tin nhắn",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -1012,146 +1124,65 @@ private fun ChatRoomView(
         )
     }
 
-    if (showStickerSheet) {
-        ExpressiveModalBottomSheet(onDismissRequest = { showStickerSheet = false }) { _ ->
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text("Bộ nhãn dán cảm xúc Google", style = MaterialTheme.typography.titleLarge)
-                Spacer(modifier = Modifier.height(12.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.height(230.dp).stretchOverscroll()
-                ) {
-                    items(MediaCatalog.googleExpressiveStickers) { sticker ->
-                        Surface(
-                            onClick = {
-                                onSendMessage(MessageType.STICKER, "", "", sticker.emoji, sticker.label, null)
-                                showStickerSheet = false
-                            },
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color(sticker.bgHex)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(text = sticker.emoji, fontSize = 32.sp)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = sticker.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF1F1F1F)
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
+    infoTargetMsg?.let { msg ->
+        val isMine = msg.sender.uid == currentUser.uid
+        val typeLabel = when (msg.type) {
+            MessageType.TEXT -> "Tin nhắn văn bản"
+            MessageType.IMAGE -> "Hình ảnh"
+            MessageType.VIDEO -> "Video"
+            MessageType.STICKER -> "Nhãn dán"
+            MessageType.GIF -> "Ảnh GIF"
+            MessageType.MUSIC_SYNC -> "Nhạc nghe chung"
+            MessageType.SYSTEM -> "Thông báo hệ thống"
         }
+        val statusLine = if (isMine && msg.type != MessageType.SYSTEM) {
+            when {
+                msg.id in sendingMessageIds -> "\nTrạng thái: Đang gửi"
+                partnerSeenAt >= msg.createdAtEpochMs && partnerSeenAt > 0L -> "\nTrạng thái: Đã xem"
+                partnerDeliveredAt >= msg.createdAtEpochMs && partnerDeliveredAt > 0L -> "\nTrạng thái: Đã nhận"
+                else -> "\nTrạng thái: Đã gửi"
+            }
+        } else ""
+        ExpressiveZoomAlertDialog(
+            title = "Thông tin tin nhắn",
+            text = "Người gửi: ${if (isMine) "Bạn" else msg.sender.displayName}\nLoại: $typeLabel\nThời gian: ${TimeFormatters.fullDateTimeVi(msg.createdAtEpochMs)}$statusLine",
+            confirmText = "Đóng",
+            dismissText = "",
+            onConfirm = {},
+            onDismiss = { infoTargetMsg = null }
+        )
+    }
+
+    if (showStickerSheet) {
+        CommunityStickerModalSheet(
+            configVersion = mediaConfigVersion,
+            onConfigUpdated = { mediaConfigVersion++ },
+            onSendEmojiSticker = { emoji, label ->
+                onSendMessage(MessageType.STICKER, "", "", emoji, label, null, replyTargetMsg)
+                replyTargetMsg = null
+            },
+            onSendImageSticker = { imageUrl, label ->
+                onSendMessage(MessageType.STICKER, label, imageUrl, "", label, null, replyTargetMsg)
+                replyTargetMsg = null
+            },
+            onDismiss = { showStickerSheet = false }
+        )
     }
 
     if (showGifSheet) {
-        var gifSearch by remember { mutableStateOf("") }
-        var customGifUrl by remember { mutableStateOf("") }
-        val gifs = remember(gifSearch) {
-            if (gifSearch.isBlank()) MediaCatalog.trendingGifs
-            else MediaCatalog.trendingGifs.filter { it.title.contains(gifSearch, ignoreCase = true) }
-        }
-
-        ExpressiveModalBottomSheet(onDismissRequest = { showGifSheet = false }) { _ ->
-            Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Kho ảnh GIF động", style = MaterialTheme.typography.titleLarge)
-                    TextButton(
-                        onClick = {
-                            onSendMessage(MessageType.VIDEO, "Video âm nhạc mẫu HD", MediaCatalog.sampleVideoUrl, "", "", null)
-                            showGifSheet = false
-                        }
-                    ) {
-                        Text("+ Gửi Video mẫu")
-                    }
-                }
-
-                OutlinedTextField(
-                    value = gifSearch,
-                    onValueChange = { gifSearch = it },
-                    placeholder = { Text("Tìm GIF (mèo, chill, nhảy, tim...)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.height(260.dp).stretchOverscroll()
-                ) {
-                    items(gifs) { gif ->
-                        Card(
-                            onClick = {
-                                onSendMessage(MessageType.GIF, gif.title, gif.url, "", "", null)
-                                showGifSheet = false
-                            },
-                            shape = RoundedCornerShape(18.dp)
-                        ) {
-                            Box(modifier = Modifier.height(120.dp)) {
-                                AsyncImage(
-                                    model = gif.url,
-                                    contentDescription = gif.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.55f),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = gif.title,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = customGifUrl,
-                        onValueChange = { customGifUrl = it },
-                        placeholder = { Text("Hoặc dán link .gif bất kỳ...") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        enabled = customGifUrl.isNotBlank(),
-                        onClick = {
-                            onSendMessage(MessageType.GIF, "Ảnh GIF", customGifUrl.trim(), "", "", null)
-                            showGifSheet = false
-                        }
-                    ) {
-                        Text("Gửi")
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
+        CommunityGifModalSheet(
+            configVersion = mediaConfigVersion,
+            onConfigUpdated = { mediaConfigVersion++ },
+            onSendGif = { title, url ->
+                onSendMessage(MessageType.GIF, title, url, "", "", null, replyTargetMsg)
+                replyTargetMsg = null
+            },
+            onSendSampleVideo = {
+                onSendMessage(MessageType.VIDEO, "Video âm nhạc mẫu HD", MediaCatalog.sampleVideoUrl, "", "", null, replyTargetMsg)
+                replyTargetMsg = null
+            },
+            onDismiss = { showGifSheet = false }
+        )
     }
 
     if (showMusicSyncSheet) {
@@ -1468,14 +1499,54 @@ private enum class MessageReceiptStatus {
     SEEN
 }
 
+private fun formatChatReplySnippet(msg: ChatMessage): String {
+    if (msg.isRecalled) return "Tin nhắn đã được thu hồi"
+    return when (msg.type) {
+        MessageType.TEXT -> msg.text.replace('\n', ' ').trim().ifBlank { "Tin nhắn" }
+        MessageType.IMAGE -> if (msg.text.isNotBlank()) "📷 ${msg.text}" else "📷 Hình ảnh"
+        MessageType.VIDEO -> "🎬 Video"
+        MessageType.STICKER -> if (msg.stickerEmoji.isNotBlank()) "${msg.stickerEmoji} Nhãn dán: ${msg.stickerLabel}" else "🧩 Sticker: ${msg.stickerLabel.ifBlank { "Nhãn dán" }}"
+        MessageType.GIF -> "GIF • ${msg.text.ifBlank { "Ảnh động" }}"
+        MessageType.MUSIC_SYNC -> "🎵 ${msg.attachedTrack?.title ?: msg.text.ifBlank { "Bài hát" }}"
+        MessageType.SYSTEM -> msg.text
+    }
+}
+
+private fun getCopyableMessageText(msg: ChatMessage): String {
+    if (msg.isRecalled) return ""
+    return when (msg.type) {
+        MessageType.TEXT -> msg.text
+        MessageType.IMAGE -> msg.text
+        MessageType.VIDEO -> msg.text
+        MessageType.STICKER -> "${msg.stickerEmoji} ${msg.stickerLabel}".trim()
+        MessageType.GIF -> msg.mediaUrl.ifBlank { msg.text }
+        MessageType.MUSIC_SYNC -> msg.attachedTrack?.let {
+            if (it.originalUrl.startsWith("http", ignoreCase = true)) "${it.title}\n${it.originalUrl}" else it.title
+        } ?: msg.text
+        MessageType.SYSTEM -> msg.text
+    }.trim()
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
+    currentUserUid: String = "",
     partner: UserProfile = UserProfile(),
     receiptStatus: MessageReceiptStatus? = null,
+    allMessages: List<ChatMessage> = emptyList(),
+    isHighlighted: Boolean = false,
+    isMenuExpanded: Boolean = false,
+    onDismissMenu: () -> Unit = {},
     onLongPress: () -> Unit,
+    onToggleReaction: (String) -> Unit = {},
+    onReplyAction: () -> Unit = {},
+    onSwipeReply: () -> Unit = {},
+    onCopyAction: (String) -> Unit = {},
+    onRecallAction: () -> Unit = {},
+    onInfoAction: () -> Unit = {},
+    onReplyQuoteClick: (String) -> Unit = {},
     onOpenImage: (ChatMessage, Rect?) -> Unit,
     onOpenVideo: (String) -> Unit,
     serverClockOffsetMs: Long = 0L,
@@ -1484,399 +1555,704 @@ private fun ChatMessageBubble(
     onCancelListenInvite: (String) -> Unit = {},
     onExpireListenInvite: (String) -> Unit = {}
 ) {
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeScope = rememberCoroutineScope()
+
+    val canInteract = !message.isRecalled && message.type != MessageType.SYSTEM
+    val canRecall = canInteract && message.sender.uid == currentUserUid
+    val copyableText = remember(message) { getCopyableMessageText(message) }
+
+    // Cử chỉ vuốt sang để trả lời giống Messenger (tin đối phương vuốt phải, tin mình vuốt trái)
+    val swipeOffsetX = remember(message.id) { Animatable(0f) }
+    val thresholdPx = with(density) { 56.dp.toPx() }
+    val maxDragPx = with(density) { 78.dp.toPx() }
+    var didTriggerThresholdHaptic by remember(message.id) { mutableStateOf(false) }
+
+    val highlightBg by animateColorAsState(
+        targetValue = if (isHighlighted) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 280),
+        label = "reply_highlight"
+    )
+
     val bubbleShape = if (isMe) {
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
     } else {
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 22.dp)
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
-    ) {
-        // Thông báo hệ thống căn giữa, không bong bóng nền (đúng kiểu khoanh đỏ)
-        if (message.type == MessageType.SYSTEM) {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 4.dp)
-            )
-            return@Column
-        }
-        if (message.isRecalled) {
-            Surface(
-                shape = bubbleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
-                modifier = Modifier.widthIn(max = 285.dp)
-            ) {
-                Text(
-                    text = if (isMe) "Bạn đã thu hồi một tin nhắn" else "${message.sender.displayName} đã thu hồi một tin nhắn",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                )
-            }
-            return@Column
-        }
-        when (message.type) {
-            MessageType.STICKER -> {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(text = message.stickerEmoji, fontSize = 44.sp)
-                        Text(text = message.stickerLabel, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
+    // Thông báo hệ thống căn giữa, không bong bóng nền, không vuốt trả lời
+    if (message.type == MessageType.SYSTEM) {
+        Text(
+            text = message.text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 4.dp)
+        )
+        return
+    }
 
-            MessageType.IMAGE, MessageType.GIF -> {
-                val imgBounds = rememberBoundsHolder()
-                Card(
-                    shape = bubbleShape,
-                    modifier = Modifier
-                        .widthIn(max = 260.dp)
-                        .captureBounds(imgBounds)
-                        .combinedClickable(
-                            onClick = { onOpenImage(message, imgBounds.rect) },
-                            onLongClick = onLongPress
-                        )
-                ) {
-                    Box {
-                        AsyncImage(
-                            model = message.mediaUrl,
-                            contentDescription = message.text,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxWidth().height(190.dp)
-                        )
-                        if (message.type == MessageType.GIF) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = Color.Black.copy(alpha = 0.6f),
-                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
-                            ) {
-                                Text(
-                                    text = "GIF",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+    val dragAbs = abs(swipeOffsetX.value)
+    val dragProgress = (dragAbs / thresholdPx).coerceIn(0f, 1f)
+    val pastThreshold = dragAbs >= thresholdPx
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(highlightBg)
+            .padding(vertical = if (isHighlighted) 3.dp else 0.dp)
+            .then(
+                if (canInteract) {
+                    Modifier.pointerInput(message.id, isMe, thresholdPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { didTriggerThresholdHaptic = false },
+                            onDragEnd = {
+                                val triggered = abs(swipeOffsetX.value) >= thresholdPx
+                                swipeScope.launch {
+                                    swipeOffsetX.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.72f, stiffness = 500f)
+                                    )
+                                }
+                                if (triggered) onSwipeReply()
+                            },
+                            onDragCancel = {
+                                swipeScope.launch {
+                                    swipeOffsetX.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.72f, stiffness = 500f)
+                                    )
+                                }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                val target = swipeOffsetX.value + dragAmount
+                                // Tin của mình chỉ vuốt sang trái (<= 0), tin người kia chỉ vuốt sang phải (>= 0)
+                                val clamped = if (isMe) {
+                                    target.coerceIn(-maxDragPx, 0f)
+                                } else {
+                                    target.coerceIn(0f, maxDragPx)
+                                }
+                                if (clamped != swipeOffsetX.value) {
+                                    change.consume()
+                                    val nowPast = abs(clamped) >= thresholdPx
+                                    if (nowPast && !didTriggerThresholdHaptic) {
+                                        didTriggerThresholdHaptic = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (!nowPast) {
+                                        didTriggerThresholdHaptic = false
+                                    }
+                                    swipeScope.launch { swipeOffsetX.snapTo(clamped) }
+                                }
                             }
-                        }
+                        )
                     }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        // Biểu tượng Trả lời ẩn phía sau tin nhắn khi người dùng vuốt sang
+        if (canInteract && dragProgress > 0.04f) {
+            Surface(
+                shape = CircleShape,
+                color = if (pastThreshold) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
+                modifier = Modifier
+                    .align(if (isMe) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 10.dp)
+                    .size(34.dp)
+                    .graphicsLayer {
+                        val s = 0.62f + 0.42f * dragProgress
+                        scaleX = s
+                        scaleY = s
+                        alpha = dragProgress
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = "Vuốt để trả lời",
+                        tint = if (pastThreshold) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
+        }
 
-            MessageType.VIDEO -> {
-                Card(
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) },
+            horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+        ) {
+            if (message.isRecalled) {
+                Surface(
                     shape = bubbleShape,
-                    modifier = Modifier
-                        .widthIn(max = 270.dp)
-                        .combinedClickable(
-                            onClick = { onOpenVideo(message.mediaUrl) },
-                            onLongClick = onLongPress
-                        )
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                    modifier = Modifier.widthIn(max = 285.dp)
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF1A1C1E)),
-                        contentAlignment = Alignment.Center
+                    Text(
+                        text = if (isMe) "Bạn đã thu hồi một tin nhắn" else "${message.sender.displayName} đã thu hồi một tin nhắn",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+                return@Column
+            }
+
+            // Trích dẫn tin nhắn đang được trả lời (chạm vào để cuộn tới tin nhắn gốc)
+            val replyId = message.replyToMessageId
+            if (!replyId.isNullOrBlank()) {
+                val originalMsg = remember(allMessages, replyId) {
+                    allMessages.find { it.id == replyId }
+                }
+                val isOriginalRecalled = originalMsg?.isRecalled == true
+                val quoteText = if (isOriginalRecalled) {
+                    "Tin nhắn đã được thu hồi"
+                } else {
+                    originalMsg?.let { formatChatReplySnippet(it) }
+                        ?: message.replyToPreview.ifBlank { "Tin nhắn" }
+                }
+                val repliedLabel = when {
+                    isMe && message.replyToSenderUid == message.sender.uid -> "Bạn đã trả lời chính mình"
+                    isMe -> "Bạn đã trả lời ${message.replyToSenderName.ifBlank { partner.displayName }}"
+                    message.replyToSenderUid == partner.uid -> "${message.sender.displayName} đã trả lời chính mình"
+                    else -> "${message.sender.displayName} đã trả lời bạn"
+                }
+                Column(
+                    horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
+                    modifier = Modifier
+                        .padding(bottom = 2.dp)
+                        .widthIn(max = 260.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                     ) {
-                        AsyncImage(
-                            model = message.mediaUrl,
-                            contentDescription = "Video",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Reply,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.size(12.dp)
                         )
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.6f),
-                            modifier = Modifier.size(54.dp)
+                        Text(
+                            text = repliedLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onReplyQuoteClick(replyId) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Rounded.PlayCircle,
-                                contentDescription = "Xem video",
-                                tint = Color.White,
-                                modifier = Modifier.fillMaxSize().padding(6.dp)
+                            if (!isOriginalRecalled && originalMsg != null &&
+                                originalMsg.mediaUrl.isNotBlank() &&
+                                (originalMsg.type == MessageType.IMAGE || originalMsg.type == MessageType.GIF || originalMsg.type == MessageType.STICKER)
+                            ) {
+                                AsyncImage(
+                                    model = originalMsg.mediaUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = quoteText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontStyle = if (isOriginalRecalled) FontStyle.Italic else FontStyle.Normal,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
 
-            MessageType.MUSIC_SYNC -> {
-                val track = message.attachedTrack
-                val inviteId = message.inviteId
-                val inviteStatus = message.inviteStatus
-                val isPendingInvite = !inviteId.isNullOrBlank() && inviteStatus == "PENDING"
-
-                // Đếm ngược 2 phút cho lời mời nghe nhạc
-                var remainingSec by remember(inviteId, message.inviteExpiresAtEpochMs, inviteStatus) {
-                    val nowMs = System.currentTimeMillis() + serverClockOffsetMs
-                    mutableStateOf(
-                        if (isPendingInvite && message.inviteExpiresAtEpochMs > 0L) {
-                            ((message.inviteExpiresAtEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
-                        } else 0L
-                    )
-                }
-                LaunchedEffect(inviteId, inviteStatus, message.inviteExpiresAtEpochMs) {
-                    if (!isPendingInvite || inviteId.isNullOrBlank() || message.inviteExpiresAtEpochMs <= 0L) {
-                        return@LaunchedEffect
-                    }
-                    while (true) {
-                        val nowMs = System.currentTimeMillis() + serverClockOffsetMs
-                        val left = ((message.inviteExpiresAtEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
-                        remainingSec = left
-                        if (left <= 0L) {
-                            onExpireListenInvite(inviteId)
-                            break
-                        }
-                        delay(1000L)
-                    }
-                }
-
-                if (!inviteId.isNullOrBlank()) {
-                    // Lời mời nghe nhạc: hiển thị dạng thông báo hệ thống căn giữa
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val countdownText = TimeFormatters.formatDurationSeconds(remainingSec.toFloat())
-                        val headerText = when (inviteStatus) {
-                            "PENDING" -> if (isMe) {
-                                "Bạn đã mời nghe chung: ${track?.title ?: ""} • Chờ phản hồi ($countdownText)"
-                            } else {
-                                "${message.sender.displayName} đã mời bạn nghe chung ($countdownText)"
-                            }
-                            "ACCEPTED" -> "${message.sender.displayName} đã mời nghe chung: ${track?.title ?: ""}"
-                            "DECLINED" -> if (isMe) {
-                                "Lời mời nghe chung đã bị từ chối."
-                            } else {
-                                "Bạn đã từ chối lời mời nghe nhạc."
-                            }
-                            "EXPIRED" -> "Lời mời nghe nhạc đã hết hạn."
-                            "CANCELLED" -> "${message.sender.displayName} đã huỷ lời mời nghe nhạc."
-                            else -> message.text
-                        }
-                        Text(
-                            text = headerText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
-                            textAlign = TextAlign.Center
-                        )
-
-                        if (isPendingInvite && track != null) {
-                            // Thẻ xem trước bài hát (KHÔNG cho bấm vào phát nhầm)
+            // Box neo Menu nhấn giữ xếp dọc ngay bên cạnh bong bóng tin nhắn
+            Box(contentAlignment = if (isMe) Alignment.TopEnd else Alignment.TopStart) {
+                when (message.type) {
+                    MessageType.STICKER -> {
+                        if (message.mediaUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = message.mediaUrl,
+                                contentDescription = message.stickerLabel.ifBlank { "Sticker" },
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .size(136.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                            )
+                        } else {
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.widthIn(max = 270.dp)
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                                modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(text = message.stickerEmoji, fontSize = 44.sp)
+                                    Text(text = message.stickerLabel, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    MessageType.IMAGE, MessageType.GIF -> {
+                        val imgBounds = rememberBoundsHolder()
+                        Card(
+                            shape = bubbleShape,
+                            modifier = Modifier
+                                .widthIn(max = 260.dp)
+                                .captureBounds(imgBounds)
+                                .combinedClickable(
+                                    onClick = { onOpenImage(message, imgBounds.rect) },
+                                    onLongClick = onLongPress
+                                )
+                        ) {
+                            Box {
+                                AsyncImage(
+                                    model = message.mediaUrl,
+                                    contentDescription = message.text,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().height(190.dp)
+                                )
+                                if (message.type == MessageType.GIF) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.Black.copy(alpha = 0.6f),
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "GIF",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MessageType.VIDEO -> {
+                        Card(
+                            shape = bubbleShape,
+                            modifier = Modifier
+                                .widthIn(max = 270.dp)
+                                .combinedClickable(
+                                    onClick = { onOpenVideo(message.mediaUrl) },
+                                    onLongClick = onLongPress
+                                )
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF1A1C1E)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = message.mediaUrl,
+                                    contentDescription = "Video",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(54.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PlayCircle,
+                                        contentDescription = "Xem video",
+                                        tint = Color.White,
+                                        modifier = Modifier.fillMaxSize().padding(6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    MessageType.MUSIC_SYNC -> {
+                        val track = message.attachedTrack
+                        val inviteId = message.inviteId
+                        val inviteStatus = message.inviteStatus
+                        val isPendingInvite = !inviteId.isNullOrBlank() && inviteStatus == "PENDING"
+
+                        var remainingSec by remember(inviteId, message.inviteExpiresAtEpochMs, inviteStatus) {
+                            val nowMs = System.currentTimeMillis() + serverClockOffsetMs
+                            mutableStateOf(
+                                if (isPendingInvite && message.inviteExpiresAtEpochMs > 0L) {
+                                    ((message.inviteExpiresAtEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
+                                } else 0L
+                            )
+                        }
+                        LaunchedEffect(inviteId, inviteStatus, message.inviteExpiresAtEpochMs) {
+                            if (!isPendingInvite || inviteId.isNullOrBlank() || message.inviteExpiresAtEpochMs <= 0L) {
+                                return@LaunchedEffect
+                            }
+                            while (true) {
+                                val nowMs = System.currentTimeMillis() + serverClockOffsetMs
+                                val left = ((message.inviteExpiresAtEpochMs - nowMs) / 1000L).coerceAtLeast(0L)
+                                remainingSec = left
+                                if (left <= 0L) {
+                                    onExpireListenInvite(inviteId)
+                                    break
+                                }
+                                delay(1000L)
+                            }
+                        }
+
+                        if (!inviteId.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val countdownText = TimeFormatters.formatDurationSeconds(remainingSec.toFloat())
+                                val headerText = when (inviteStatus) {
+                                    "PENDING" -> if (isMe) {
+                                        "Bạn đã mời nghe chung: ${track?.title ?: ""} • Chờ phản hồi ($countdownText)"
+                                    } else {
+                                        "${message.sender.displayName} đã mời bạn nghe chung ($countdownText)"
+                                    }
+                                    "ACCEPTED" -> "${message.sender.displayName} đã mời nghe chung: ${track?.title ?: ""}"
+                                    "DECLINED" -> if (isMe) {
+                                        "Lời mời nghe chung đã bị từ chối."
+                                    } else {
+                                        "Bạn đã từ chối lời mời nghe nhạc."
+                                    }
+                                    "EXPIRED" -> "Lời mời nghe nhạc đã hết hạn."
+                                    "CANCELLED" -> "${message.sender.displayName} đã huỷ lời mời nghe nhạc."
+                                    else -> message.text
+                                }
+                                Text(
+                                    text = headerText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
+                                    textAlign = TextAlign.Center
+                                )
+
+                                if (isPendingInvite && track != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier.widthIn(max = 270.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            MusicTrackCover(
+                                                track = track,
+                                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                MusicSourceBadge(track.sourceType, track.audioFormat)
+                                                Text(
+                                                    text = track.title,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (!isMe) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Button(
+                                                onClick = { onAcceptListenInvite(inviteId) },
+                                                shape = RoundedCornerShape(50),
+                                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(36.dp)
+                                            ) {
+                                                Text("Đồng ý", style = MaterialTheme.typography.labelLarge)
+                                            }
+                                            FilledTonalButton(
+                                                onClick = { onDeclineListenInvite(inviteId) },
+                                                shape = RoundedCornerShape(50),
+                                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(36.dp)
+                                            ) {
+                                                Text("Từ chối", style = MaterialTheme.typography.labelLarge)
+                                            }
+                                        }
+                                    } else {
+                                        TextButton(
+                                            onClick = { onCancelListenInvite(inviteId) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(30.dp)
+                                        ) {
+                                            Text(
+                                                text = "Huỷ lời mời",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier
+                                    .widthIn(max = 300.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .combinedClickable(onClick = {}, onLongClick = onLongPress)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier.padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    MusicTrackCover(
-                                        track = track,
-                                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    if (track != null) {
+                                        MusicTrackCover(
+                                            track = track,
+                                            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        MusicSourceBadge(track.sourceType, track.audioFormat)
+                                        track?.let { MusicSourceBadge(it.sourceType, it.audioFormat) }
                                         Text(
-                                            text = track.title,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
+                                            text = track?.title ?: message.text,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                             }
-
-                            if (!isMe) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Button(
-                                        onClick = { onAcceptListenInvite(inviteId) },
-                                        shape = RoundedCornerShape(50),
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                                        modifier = Modifier.height(36.dp)
-                                    ) {
-                                        Text("Đồng ý", style = MaterialTheme.typography.labelLarge)
-                                    }
-                                    FilledTonalButton(
-                                        onClick = { onDeclineListenInvite(inviteId) },
-                                        shape = RoundedCornerShape(50),
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                                        modifier = Modifier.height(36.dp)
-                                    ) {
-                                        Text("Từ chối", style = MaterialTheme.typography.labelLarge)
-                                    }
-                                }
-                            } else {
-                                TextButton(
-                                    onClick = { onCancelListenInvite(inviteId) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Text(
-                                        text = "Huỷ lời mời",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
                         }
                     }
-                } else {
-                    // Thẻ bài hát thông thường trong hội thoại: KHÔNG cho bấm vào để phát (tránh bấm nhầm)
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .widthIn(max = 300.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = onLongPress
-                            )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+
+                    MessageType.TEXT -> {
+                        Surface(
+                            shape = bubbleShape,
+                            color = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .widthIn(max = 285.dp)
+                                .combinedClickable(onClick = {}, onLongClick = onLongPress)
                         ) {
-                            if (track != null) {
-                                MusicTrackCover(
-                                    track = track,
-                                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                track?.let { MusicSourceBadge(it.sourceType, it.audioFormat) }
-                                Text(
-                                    text = track?.title ?: message.text,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Text(
+                                text = message.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
+                    MessageType.SYSTEM -> Unit
+                }
+
+                // Popup Menu xếp dọc ngay bên cạnh tin nhắn (hàng biểu cảm gọn ở trên + 4 nút xếp dọc bên dưới)
+                DropdownMenu(
+                    expanded = isMenuExpanded,
+                    onDismissRequest = onDismissMenu,
+                    offset = DpOffset(0.dp, 4.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("❤️", "😂", "😮", "🥹", "🔥", "🎧").forEach { emoji ->
+                            val emojiInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = { onToggleReaction(emoji) },
+                                interactionSource = emojiInteraction,
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .expressivePressScale(emojiInteraction, pressedScale = 0.84f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = emoji, fontSize = 17.sp)
+                                }
                             }
                         }
                     }
-                }
-            }
 
-            MessageType.TEXT -> {
-                Surface(
-                    shape = bubbleShape,
-                    color = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .widthIn(max = 285.dp)
-                        .combinedClickable(onClick = {}, onLongClick = onLongPress)
-                ) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    DropdownMenuItem(
+                        text = { Text("Trả lời", fontWeight = FontWeight.Medium) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Reply,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = onReplyAction
+                    )
+
+                    DropdownMenuItem(
+                        text = { Text("Sao chép", fontWeight = FontWeight.Medium) },
+                        enabled = copyableText.isNotBlank(),
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = null,
+                                tint = if (copyableText.isNotBlank()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                }
+                            )
+                        },
+                        onClick = { onCopyAction(copyableText) }
+                    )
+
+                    if (canRecall) {
+                        DropdownMenuItem(
+                            text = { Text("Thu hồi", fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = onRecallAction
+                        )
+                    }
+
+                    DropdownMenuItem(
+                        text = { Text("Khác", fontWeight = FontWeight.Medium) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = onInfoAction
                     )
                 }
             }
 
-            MessageType.SYSTEM -> Unit
-        }
-
-        if (message.reactions.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                tonalElevation = 2.dp,
-                modifier = Modifier.padding(top = 2.dp)
-            ) {
-                Text(
-                    text = message.reactions.values.joinToString(" "),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
+            if (message.reactions.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Text(
+                        text = message.reactions.values.joinToString(" "),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
-        }
 
-        if (isMe && receiptStatus != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(top = 3.dp, end = 4.dp)
-            ) {
-                when (receiptStatus) {
-                    MessageReceiptStatus.SENDING -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = "Đang gửi",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "Đang gửi",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
-                    }
-                    MessageReceiptStatus.SENT -> {
-                        Icon(
-                            imageVector = Icons.Rounded.Done,
-                            contentDescription = "Đã gửi",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "Đã gửi",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                        )
-                    }
-                    MessageReceiptStatus.DELIVERED -> {
-                        Icon(
-                            imageVector = Icons.Rounded.DoneAll,
-                            contentDescription = "Đã nhận",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "Đã nhận",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                        )
-                    }
-                    MessageReceiptStatus.SEEN -> {
-                        UserAvatar(user = partner, size = 14.dp, showOnlineBadge = false)
-                        Icon(
-                            imageVector = Icons.Rounded.DoneAll,
-                            contentDescription = "Đã xem",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "Đã xem",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+            if (isMe && receiptStatus != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 3.dp, end = 4.dp)
+                ) {
+                    when (receiptStatus) {
+                        MessageReceiptStatus.SENDING -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = "Đang gửi",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Đang gửi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            )
+                        }
+                        MessageReceiptStatus.SENT -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Done,
+                                contentDescription = "Đã gửi",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Đã gửi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            )
+                        }
+                        MessageReceiptStatus.DELIVERED -> {
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = "Đã nhận",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Đã nhận",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                            )
+                        }
+                        MessageReceiptStatus.SEEN -> {
+                            UserAvatar(user = partner, size = 14.dp, showOnlineBadge = false)
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = "Đã xem",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Đã xem",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
