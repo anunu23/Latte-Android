@@ -760,8 +760,11 @@ fun LatteAppRoot(
                                             vm.showMessage("Đã đồng bộ lại thời gian phát cho cả phòng!")
                                         },
                                         onCloseRoom = {
-                                            vm.repository.leaveActiveSyncRoom(loggedInUser)
+                                            val removedBox = vm.repository.leaveActiveSyncRoom(loggedInUser)
                                             MusicPlaybackService.stop(context)
+                                            if (removedBox != null) {
+                                                vm.showMessage("Đã thoát nghe nhạc và xoá lời mời trên Kết nối")
+                                            }
                                         }
                                     )
                                 }
@@ -973,11 +976,13 @@ fun LatteAppRoot(
                                                     roomType = "CHAT_SHARED"
                                                 )
                                             }
+                                            vm.repository.linkSyncRoomToBox(conv.syncRoomId, entered.id)
                                             activeChatConvId = conv.id
                                             switchToTab(MainTab.CHAT)
                                             false
                                         } else {
                                             // Chủ ô tự mở lại ô nghe nhạc đang chờ người lạ tham gia
+                                            vm.repository.linkSyncRoomToBox(entered.syncRoomId, entered.id)
                                             vm.repository.playTrackInSyncRoom(
                                                 roomId = entered.syncRoomId,
                                                 roomLabel = "Ô nghe nhạc • ${entered.host.displayName}",
@@ -991,7 +996,11 @@ fun LatteAppRoot(
                                     }
                                 },
                                 onLeaveBox = { box ->
-                                    vm.repository.leaveListeningBox(box.id, loggedInUser.uid)
+                                    val stoppedActive = vm.repository.leaveListeningBox(box.id, loggedInUser.uid)
+                                    if (stoppedActive) {
+                                        MusicPlaybackService.stop(context)
+                                    }
+                                    vm.showMessage("Đã xoá lời mời nghe nhạc trên Kết nối")
                                 },
                                 onSendBoxEmoji = { boxId, emoji ->
                                     vm.repository.sendBoxReaction(boxId, emoji)

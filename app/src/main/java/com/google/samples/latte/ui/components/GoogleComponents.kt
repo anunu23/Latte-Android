@@ -18,6 +18,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -27,6 +28,13 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -59,8 +67,6 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,6 +84,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -114,29 +121,29 @@ fun GoogleEqualizerBars(
 ) {
     val transition = rememberInfiniteTransition(label = "eq")
     val bar1 by transition.animateFloat(
-        initialValue = 0.25f, targetValue = 1f,
+        initialValue = 0.42f, targetValue = 0.96f,
         animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b1"
     )
     val bar2 by transition.animateFloat(
-        initialValue = 0.9f, targetValue = 0.2f,
-        animationSpec = infiniteRepeatable(tween(350, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        initialValue = 0.92f, targetValue = 0.38f,
+        animationSpec = infiniteRepeatable(tween(360, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b2"
     )
     val bar3 by transition.animateFloat(
-        initialValue = 0.35f, targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(510, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        initialValue = 0.50f, targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b3"
     )
     val bar4 by transition.animateFloat(
-        initialValue = 0.75f, targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(tween(460, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        initialValue = 0.80f, targetValue = 0.44f,
+        animationSpec = infiniteRepeatable(tween(440, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "b4"
     )
-    val heights = if (isPlaying) listOf(bar1, bar2, bar3, bar4) else listOf(0.25f, 0.25f, 0.25f, 0.25f)
+    val heights = if (isPlaying) listOf(bar1, bar2, bar3, bar4) else listOf(0.36f, 0.36f, 0.36f, 0.36f)
 
     Row(
-        modifier = modifier.height(13.dp),
+        modifier = modifier.height(12.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom
     ) {
@@ -144,7 +151,7 @@ fun GoogleEqualizerBars(
             Box(
                 modifier = Modifier
                     .width(2.5.dp)
-                    .height((13 * ratio).dp)
+                    .height((12f * ratio.coerceIn(0.35f, 1f)).dp)
                     .clip(RoundedCornerShape(50))
                     .background(color)
             )
@@ -373,21 +380,44 @@ fun MusicTrackCover(
             }
         }
     } else {
-        var coverUrl by remember(track.videoId, track.thumbnailUrl) {
-            mutableStateOf(
-                track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg" }
-            )
+        var fallbackStep by remember(track.videoId, track.thumbnailUrl) { mutableStateOf(0) }
+        val resolvedUrl = remember(track.videoId, track.thumbnailUrl, fallbackStep) {
+            when (fallbackStep) {
+                0 -> track.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg" }
+                1 -> "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg"
+                2 -> "https://img.youtube.com/vi/${track.videoId}/0.jpg"
+                else -> ""
+            }
         }
-        AsyncImage(
-            model = coverUrl,
-            contentDescription = track.title,
-            contentScale = ContentScale.Crop,
-            onError = {
-                val fallback = "https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg"
-                if (coverUrl != fallback) coverUrl = fallback
-            },
-            modifier = modifier
-        )
+        Box(
+            modifier = modifier.background(
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primaryContainer,
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    )
+                )
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                modifier = Modifier.size(18.dp)
+            )
+            if (resolvedUrl.isNotBlank() && track.videoId.isNotBlank()) {
+                AsyncImage(
+                    model = resolvedUrl,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    onError = {
+                        if (fallbackStep < 3) fallbackStep++
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
     }
 }
 
@@ -602,6 +632,112 @@ private fun buildDirectYouTubeHtml(initialVideoId: String, startSec: Int, autoPl
  * - Khi là link YouTube / YT Music -> khởi chạy BackgroundAudioWebView (YouTube IFrame API).
  * Tách riêng 2 nhánh để đảm bảo không bao giờ phát chồng tiếng và giải phóng tài nguyên ngay khi đổi nguồn.
  */
+/**
+ * Thanh tua nhạc mảnh (4.dp track + nút tròn 12.dp) thay cho Material 3 Slider 1.3 mặc định
+ * vốn có thanh 16.dp + tay nắm dọc 44.dp bị cắt/méo khi đặt trong thanh nhạc gọn.
+ */
+@Composable
+private fun SlimMusicSeekBar(
+    value: Float,
+    maxValue: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    inactiveColor: Color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.22f)
+) {
+    val safeMax = maxValue.coerceAtLeast(1f)
+    val fraction = (value / safeMax).coerceIn(0f, 1f)
+    var barWidthPx by remember { mutableStateOf(1f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var latestSeekValue by remember { mutableFloatStateOf(value.coerceIn(0f, safeMax)) }
+    val thumbScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.22f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "seek_thumb_scale"
+    )
+
+    fun posToValue(xPx: Float): Float {
+        val pad = 7f
+        val usable = (barWidthPx - pad * 2f).coerceAtLeast(1f)
+        val f = ((xPx - pad) / usable).coerceIn(0f, 1f)
+        return f * safeMax
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(safeMax) {
+                detectTapGestures { offset ->
+                    val target = posToValue(offset.x)
+                    latestSeekValue = target
+                    onValueChange(target)
+                    onValueChangeFinished(target)
+                }
+            }
+            .pointerInput(safeMax) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        isDragging = true
+                        val target = posToValue(offset.x)
+                        latestSeekValue = target
+                        onValueChange(target)
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        onValueChangeFinished(latestSeekValue)
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        onValueChangeFinished(latestSeekValue)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val target = posToValue(change.position.x)
+                        latestSeekValue = target
+                        onValueChange(target)
+                    }
+                )
+            }
+    ) {
+        val trackHeightPx = 4.dp.toPx()
+        val thumbRadiusPx = 5.5.dp.toPx() * thumbScale
+        val padX = 7.dp.toPx()
+        val usableWidth = (size.width - padX * 2f).coerceAtLeast(1f)
+        val centerY = size.height / 2f
+        val trackTop = centerY - trackHeightPx / 2f
+        val corner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
+
+        // Rãnh nền
+        drawRoundRect(
+            color = inactiveColor,
+            topLeft = Offset(padX, trackTop),
+            size = Size(usableWidth, trackHeightPx),
+            cornerRadius = corner
+        )
+
+        // Phần đã phát
+        val activeWidth = (usableWidth * fraction).coerceIn(0f, usableWidth)
+        if (activeWidth > 0f) {
+            drawRoundRect(
+                color = activeColor,
+                topLeft = Offset(padX, trackTop),
+                size = Size(activeWidth, trackHeightPx),
+                cornerRadius = corner
+            )
+        }
+
+        // Nút tròn kéo tua
+        drawCircle(
+            color = activeColor,
+            radius = thumbRadiusPx,
+            center = Offset(padX + activeWidth, centerY)
+        )
+    }
+}
+
 @Composable
 fun GlobalSyncedMusicBar(
     syncState: SyncPlaybackState,
@@ -744,7 +880,7 @@ private fun NativeExoPlayerMusicBar(
             .padding(horizontal = 12.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f).compositeOver(MaterialTheme.colorScheme.surface)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
@@ -831,29 +967,20 @@ private fun NativeExoPlayerMusicBar(
                 }
             }
 
-            Slider(
+            Spacer(modifier = Modifier.height(2.dp))
+            SlimMusicSeekBar(
                 value = displaySec.coerceIn(0f, maxSec),
+                maxValue = maxSec,
                 onValueChange = { value ->
                     isScrubbing = true
                     scrubTargetSecond = value
                 },
-                onValueChangeFinished = {
-                    val target = scrubTargetSecond
+                onValueChangeFinished = { target ->
                     localCurrentSecond = target
                     isScrubbing = false
                     exoPlayer.seekTo((target * 1000f).toLong())
                     onReSyncNow(target)
-                },
-                valueRange = 0f..maxSec,
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(20.dp)
-                    .padding(horizontal = 2.dp)
+                }
             )
         }
     }
@@ -1042,7 +1169,7 @@ private fun YouTubeWebViewMusicBar(
             .padding(horizontal = 12.dp, vertical = 4.dp),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f)
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f).compositeOver(MaterialTheme.colorScheme.surface)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
@@ -1156,29 +1283,20 @@ private fun YouTubeWebViewMusicBar(
                 }
             }
 
-            Slider(
+            Spacer(modifier = Modifier.height(2.dp))
+            SlimMusicSeekBar(
                 value = displaySec.coerceIn(0f, maxSec),
+                maxValue = maxSec,
                 onValueChange = { value ->
                     isScrubbing = true
                     scrubTargetSecond = value
                 },
-                onValueChangeFinished = {
-                    val target = scrubTargetSecond
+                onValueChangeFinished = { target ->
                     localCurrentSecond = target
                     isScrubbing = false
                     webView.evaluateJavascript("latteSeekTo($target);", null)
                     onReSyncNow(target)
-                },
-                valueRange = 0f..maxSec,
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(20.dp)
-                    .padding(horizontal = 2.dp)
+                }
             )
         }
     }

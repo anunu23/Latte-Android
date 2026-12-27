@@ -65,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,7 +105,7 @@ fun ConnectScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .stretchOverscroll(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 92.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 96.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -201,11 +202,16 @@ private fun ListeningBoxGridCard(
         },
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
+            // Phải trộn đặc (opaque) bằng compositeOver thay vì copy(alpha = 0.45f) để bóng đổ elevation không lộ xuyên qua tạo viền xám đậm
             containerColor = if (isUserInside)
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                MaterialTheme.colorScheme.primaryContainer
+                    .copy(alpha = 0.45f)
+                    .compositeOver(MaterialTheme.colorScheme.surfaceContainerLow)
             else
                 MaterialTheme.colorScheme.surfaceContainerLow,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            disabledContentColor = MaterialTheme.colorScheme.onSurface
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = if (!isFullForOthers) {
@@ -314,7 +320,7 @@ private fun ListeningBoxGridCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Chỉ hiển thị nút "Bấm nghe cùng" khi còn chỗ; khi đã đủ 2 người thì ẩn hẳn nút
+            // Nút hành động / trạng thái ở đáy thẻ giúp 2 cột luôn đều nhau và chữ luôn rõ nét
             if (!isFullForOthers) {
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -347,6 +353,25 @@ private fun ListeningBoxGridCard(
                                 MaterialTheme.colorScheme.onPrimary
                             else
                                 MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Đã đủ 2 người",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -663,14 +688,15 @@ private fun LiveListeningBoxRoomSheet(
                         Text("Nhắn tin riêng với ${partnerProfile.displayName}")
                     }
                 }
-                if (box.guest?.uid == currentUser.uid) {
+                if (box.guest?.uid == currentUser.uid || box.host.uid == currentUser.uid) {
                     FilledTonalButton(
                         onClick = onLeaveSeat,
-                        shape = RoundedCornerShape(50)
+                        shape = RoundedCornerShape(50),
+                        modifier = if (partnerProfile == null) Modifier.fillMaxWidth() else Modifier
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Rời ô")
+                        Text(if (box.host.uid == currentUser.uid) "Xoá lời mời" else "Rời ô")
                     }
                 }
             }

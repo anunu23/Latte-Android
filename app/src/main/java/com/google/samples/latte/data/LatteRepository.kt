@@ -395,6 +395,9 @@ class LatteRepository(context: Context) {
     private val _activeSyncRoomId = MutableStateFlow<String?>(null)
     val activeSyncRoomId: StateFlow<String?> = _activeSyncRoomId.asStateFlow()
 
+    // Ánh xạ phòng đồng bộ đang phát <-> ID lời mời Ô nghe nhạc để tự động xoá lời mời khi thoát nghe nhạc
+    private val syncRoomToBoxId = mutableMapOf<String, String>()
+
     // 5. HỆ THỐNG BẠN BÈ & CHẶN (Reciprocal Friendships + Block list)
     private val knownUsersByUid = mutableMapOf<String, UserProfile>(
         userLanAnh.uid to userLanAnh,
@@ -1124,9 +1127,37 @@ class LatteRepository(context: Context) {
 
 
 
-    fun leaveActiveSyncRoom(user: UserProfile) {
-        val roomId = _activeSyncRoomId.value ?: return
+    fun linkSyncRoomToBox(syncRoomId: String, boxId: String) {
+        syncRoomToBoxId.entries.removeAll { it.value == boxId && it.key != syncRoomId }
+        syncRoomToBoxId[syncRoomId] = boxId
+    }
+
+    private fun removeListeningBoxAndRoom(boxId: String): ListeningBox? {
+        var removed: ListeningBox? = null
+        _listeningBoxes.update { list ->
+            val target = list.find { it.id == boxId }
+            removed = target
+            if (target != null) list.filterNot { it.id == boxId } else list
+        }
+        syncRoomToBoxId.entries.removeAll { it.value == boxId }
+        removed?.let { box ->
+            _syncRooms.update { rooms -> rooms - box.syncRoomId }
+            if (hasFirebase) {
+                try {
+                    FirebaseDatabase.getInstance().getReference("sync_rooms/${box.syncRoomId}").removeValue()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return removed
+    }
+
+    fun leaveActiveSyncRoom(user: UserProfile): ListeningBox? {
+        val roomId = _activeSyncRoomId.value ?: return null
         val existing = _syncRooms.value[roomId]
+        val linkedBoxId = syncRoomToBoxId.remove(roomId)
+            ?: _listeningBoxes.value.find { it.syncRoomId == roomId }?.id
+
         _syncRooms.update { rooms ->
             val cur = rooms[roomId] ?: return@update rooms
             // Thoát trình nghe nhạc = tắt nhạc hoàn toàn (xoá bài đang phát, hàng chờ & trạng thái phát)
@@ -1139,6 +1170,9 @@ class LatteRepository(context: Context) {
             ))
         }
         _activeSyncRoomId.value = null
+
+        // Tự động xoá lời mời trên tab Kết nối nếu 1 người thoát nghe nhạc từ lời mời đó
+        val removedBox = linkedBoxId?.let { removeListeningBoxAndRoom(it) }
 
         // Nếu thoát trình nghe nhạc chung trong đoạn hội thoại -> gửi thông báo cho bên kia biết
         if (existing?.roomType == "CHAT_SHARED") {
@@ -1168,6 +1202,7 @@ class LatteRepository(context: Context) {
                 }
             }
         }
+        return removedBox
     }
 
     private fun pushRoomToFirebaseIfConfigured(state: SyncPlaybackState) {
@@ -1211,6 +1246,7 @@ class LatteRepository(context: Context) {
             createdAtEpochMs = System.currentTimeMillis()
         )
         _listeningBoxes.update { listOf(newBox) + it }
+        linkSyncRoomToBox(syncRoomId, boxId)
         joinSyncRoom(
             roomId = syncRoomId,
             roomLabel = "Ô nghe nhạc • ${host.displayName}",
@@ -1233,10 +1269,23 @@ class LatteRepository(context: Context) {
     ): ListeningBox? {
         var entered: ListeningBox? = null
         var isFullForThirdUser = false
+        val previousBoxIdsToUnlink = mutableListOf<String>()
+        val targetBoxCheck = _listeningBoxes.value.find { it.id == boxId }
+        if (targetBoxCheck != null && targetBoxCheck.guest != null && targetBoxCheck.host.uid != user.uid && targetBoxCheck.guest.uid != user.uid) {
+            return null
+        }
+
         _listeningBoxes.update { list ->
             list.map { box ->
-                if (box.id != boxId) box
-                else {
+                if (box.id != boxId) {
+                    // Giải phóng ghế cũ nếu người dùng chuyển sang một Ô nghe nhạc khác (tránh trùng tên ở 2 ô)
+                    if (box.guest?.uid == user.uid) {
+                        previousBoxIdsToUnlink.add(box.id)
+                        box.copy(guest = null)
+                    } else {
+                        box
+                    }
+                } else {
                     val isHost = box.host.uid == user.uid
                     val isGuest = box.guest?.uid == user.uid
                     when {
@@ -1250,7 +1299,6 @@ class LatteRepository(context: Context) {
                             updatedBox
                         }
                         else -> {
-                            // Đã đủ 2 người (host + guest) -> người thứ 3 không được phép vào nghe cùng
                             isFullForThirdUser = true
                             box
                         }
@@ -1259,8 +1307,13 @@ class LatteRepository(context: Context) {
             }
         }
         if (isFullForThirdUser) return null
+        if (previousBoxIdsToUnlink.isNotEmpty()) {
+            val stale = previousBoxIdsToUnlink.toSet()
+            syncRoomToBoxId.entries.removeAll { it.value in stale }
+        }
         if (autoJoinSync) {
             entered?.let { box ->
+                linkSyncRoomToBox(box.syncRoomId, box.id)
                 val label = if (box.guest != null) {
                     "Ô nghe nhạc • ${box.host.displayName} & ${box.guest.displayName}"
                 } else {
@@ -1278,17 +1331,29 @@ class LatteRepository(context: Context) {
         return entered
     }
 
-    fun leaveListeningBox(boxId: String, userUid: String) {
-        _listeningBoxes.update { list ->
-            list.map { box ->
-                if (box.id == boxId && box.guest?.uid == userUid) {
-                    // Trả lại trạng thái Avatar Bí Ẩn khi người nghe cùng rời ô
-                    box.copy(guest = null)
-                } else {
-                    box
-                }
+    fun leaveListeningBox(boxId: String, userUid: String): Boolean {
+        val target = _listeningBoxes.value.find { it.id == boxId } ?: return false
+        if (target.host.uid != userUid && target.guest?.uid != userUid) return false
+
+        val activeId = _activeSyncRoomId.value
+        val wasLinkedToActive = activeId != null && (
+            activeId == target.syncRoomId || syncRoomToBoxId[activeId] == boxId
+        )
+        removeListeningBoxAndRoom(boxId)
+        if (wasLinkedToActive && activeId != null) {
+            _syncRooms.update { rooms ->
+                val cur = rooms[activeId] ?: return@update rooms
+                rooms + (activeId to cur.copy(
+                    currentTrack = null,
+                    queue = emptyList(),
+                    isPlaying = false,
+                    positionSeconds = 0f,
+                    listenerProfiles = cur.listenerProfiles.filterNot { it.uid == userUid }
+                ))
             }
+            _activeSyncRoomId.value = null
         }
+        return wasLinkedToActive
     }
 
     fun sendBoxReaction(boxId: String, emoji: String) {
