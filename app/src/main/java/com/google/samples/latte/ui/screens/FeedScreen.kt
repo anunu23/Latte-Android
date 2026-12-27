@@ -1433,7 +1433,7 @@ internal fun SharePostModalSheet(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
                             .clickable {
-                                val summary = "📌 Chia sẻ bài viết của ${post.author.displayName}: "${post.text.take(80)}""
+                                val summary = "📌 Chia sẻ bài viết của ${post.author.displayName}: \"${post.text.take(80)}\""
                                 onShareToChat(conv, summary)
                             }
                             .padding(8.dp)
