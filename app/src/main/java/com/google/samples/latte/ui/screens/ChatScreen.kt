@@ -5,23 +5,22 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
-import android.text.Editable
-import android.text.InputType
-import android.text.TextWatcher
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.ContentInfoCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.inputmethod.EditorInfoCompat
-import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.google.samples.latte.ui.components.rememberResolvedMediaState
 import com.google.samples.latte.util.MediaExportHelper
 import com.google.samples.latte.util.SharedMediaCloudSync
@@ -199,6 +198,7 @@ import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.TimeFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
@@ -807,7 +807,10 @@ private fun ChatRoomView(
     sendingMessageIds: Set<String> = emptySet(),
     onTypingChanged: (Boolean) -> Unit = {}
 ) {
-    var inputText by remember(conversation.id) { mutableStateOf("") }
+    val inputState = remember(conversation.id) { TextFieldState() }
+    val canSend by remember(inputState) {
+        derivedStateOf { inputState.text.isNotBlank() }
+    }
     val haptics = LocalHapticFeedback.current
     var showAttachMenu by remember { mutableStateOf(false) }
     var showStickerSheet by remember { mutableStateOf(false) }
@@ -904,15 +907,18 @@ private fun ChatRoomView(
         }?.id
     }
 
-    // Đồng bộ trạng thái "Đang nhập..." (tự tắt sau 2,8 giây ngừng gõ hoặc khi rời phòng chat)
-    LaunchedEffect(conversation.id, inputText) {
-        if (inputText.isNotBlank()) {
-            onTypingChanged(true)
-            delay(2800L)
-            onTypingChanged(false)
-        } else {
-            onTypingChanged(false)
-        }
+    // Đồng bộ trạng thái "Đang nhập..." qua snapshotFlow (KHÔNG recompose ChatRoomView mỗi phím gõ)
+    LaunchedEffect(conversation.id, inputState) {
+        snapshotFlow { inputState.text.toString() }
+            .collectLatest { txt ->
+                if (txt.isNotBlank()) {
+                    onTypingChanged(true)
+                    delay(2800L)
+                    onTypingChanged(false)
+                } else {
+                    onTypingChanged(false)
+                }
+            }
     }
     DisposableEffect(conversation.id) {
         onDispose {
@@ -1373,8 +1379,7 @@ private fun ChatRoomView(
                     Spacer(modifier = Modifier.width(8.dp))
 
                     KeyboardAwareChatInput(
-                        value = inputText,
-                        onValueChange = { inputText = it },
+                        state = inputState,
                         placeholder = replyTargetMsg?.let {
                             if (it.sender.uid == currentUser.uid) "Trả lời chính bạn..."
                             else "Trả lời ${conversation.effectiveNameFor(it.sender.uid, it.sender.displayName, convMeta)}..."
@@ -1390,7 +1395,6 @@ private fun ChatRoomView(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    val canSend = inputText.isNotBlank()
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -1407,12 +1411,14 @@ private fun ChatRoomView(
                                 }
                             )
                             .clickable(enabled = canSend) {
-                                val textToSend = inputText.trim()
-                                val currentReply = replyTargetMsg
-                                onTypingChanged(false)
-                                inputText = ""
-                                replyTargetMsg = null
-                                onSendMessage(MessageType.TEXT, textToSend, "", "", "", null, currentReply)
+                                val textToSend = inputState.text.toString().trim()
+                                if (textToSend.isNotEmpty()) {
+                                    val currentReply = replyTargetMsg
+                                    onTypingChanged(false)
+                                    inputState.edit { replace(0, length, "") }
+                                    replyTargetMsg = null
+                                    onSendMessage(MessageType.TEXT, textToSend, "", "", "", null, currentReply)
+                                }
                             }
                     ) {
                         Icon(
@@ -2781,23 +2787,17 @@ private fun TypingIndicatorBubble(
     }
 }
 
-private val KEYBOARD_MEDIA_MIME_TYPES = arrayOf(
-    "image/gif",
-    "image/webp",
-    "image/png",
-    "image/jpeg",
-    "image/*"
-)
-
 /**
- * Ô nhập tin nhắn hỗ trợ nhận GIF, Sticker, Emoji Kitchen và ảnh trực tiếp từ bàn phím
- * (Gboard, bàn phím Samsung, OPPO/ColorOS, SwiftKey...) cũng như dán từ Clipboard và kéo thả.
- * Không cần thêm bất kỳ API key hay thư viện Gradle ngoài nào.
+ * Ô nhập tin nhắn 100% Compose thuần (BasicTextField + TextFieldState + Modifier.contentReceiver):
+ * - Bỏ hoàn toàn AndroidView(EditText) + InputConnectionCompat nên mở bàn phím tức thì (không khựng 5s
+ *   khi mới vào hội thoại hay sau khi đóng sheet đổi màu/đặt biệt danh) và tương thích trọn vẹn Telex tiếng Việt.
+ * - Vẫn nhận GIF, Sticker, Emoji Kitchen và ảnh dán từ bàn phím / Clipboard qua Modifier.contentReceiver
+ *   và đọc tệp hoàn toàn trên Dispatchers.IO.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun KeyboardAwareChatInput(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     placeholder: String,
     focusAccent: Color = MaterialTheme.colorScheme.primary,
     fieldBackgroundColor: Color = MaterialTheme.colorScheme.surface,
@@ -2805,196 +2805,137 @@ private fun KeyboardAwareChatInput(
     onMediaReceived: (uri: Uri, mimeHint: String?, releasePermission: () -> Unit) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val latestOnValueChange = rememberUpdatedState(onValueChange)
+    val context = LocalContext.current
+    val appCtx = remember(context) { context.applicationContext }
     val latestOnMediaReceived = rememberUpdatedState(onMediaReceived)
-    val latestValue = rememberUpdatedState(value)
     val receiveScope = rememberCoroutineScope()
     val latestReceiveScope = rememberUpdatedState(receiveScope)
-    val density = LocalDensity.current
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var isFocused by remember { mutableStateOf(false) }
-    var editTextRef by remember { mutableStateOf<EditText?>(null) }
-    val syncingFromCompose = remember { booleanArrayOf(false) }
-    // Ghi nhớ chuỗi mới nhất do chính EditText phát ra để tránh setText() đè lên IME composing span (Telex tiếng Việt)
-    val lastEmittedText = remember { arrayOf(value) }
-
-    val textColorArgb = MaterialTheme.colorScheme.onSurface.toArgb()
     val borderColor = if (isFocused) focusAccent else MaterialTheme.colorScheme.outline
     val borderWidth = if (isFocused) 1.5.dp else 1.dp
-    val padHPx = remember(density) { with(density) { 16.dp.roundToPx() } }
-    val padVPx = remember(density) { with(density) { 12.dp.roundToPx() } }
-    val minHeightPx = remember(density) { with(density) { 48.dp.roundToPx() } }
 
     LaunchedEffect(focusRequestTick) {
         if (focusRequestTick > 0) {
-            val et = editTextRef ?: return@LaunchedEffect
-            et.post {
-                et.requestFocus()
-                try {
-                    val imm = et.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                    imm?.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT)
-                } catch (_: Exception) {
-                }
+            try {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            } catch (_: Exception) {
             }
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = fieldBackgroundColor,
-        border = BorderStroke(borderWidth, borderColor),
-        modifier = modifier.heightIn(min = 48.dp)
-    ) {
-        Box(
-            contentAlignment = Alignment.CenterStart,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (value.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
+    val receiveContentListener = remember(appCtx) {
+        var lastHandledUri: Uri? = null
+        var lastHandledAtMs = 0L
+        object : ReceiveContentListener {
+            override fun onReceive(transferableContent: TransferableContent): TransferableContent? {
+            val clip = transferableContent.clipEntry.clipData
+            var foundUri: Uri? = null
+            var foundMime: String? = null
+            for (idx in 0 until clip.itemCount) {
+                val itemUri = clip.getItemAt(idx)?.uri ?: continue
+                val descMime = if (clip.description.mimeTypeCount > 0) {
+                    clip.description.getMimeType(0)
+                } else null
+                val realMime = descMime?.takeIf { it != "image/*" }
+                    ?: try { appCtx.contentResolver.getType(itemUri) } catch (_: Exception) { null }
+                if (realMime == null ||
+                    realMime.startsWith("image/", ignoreCase = true) ||
+                    realMime == "application/octet-stream"
+                ) {
+                    foundUri = itemUri
+                    foundMime = realMime
+                    break
+                }
             }
-            AndroidView(
-                modifier = Modifier.fillMaxWidth(),
-                factory = { ctx ->
-                    var lastHandledUri: Uri? = null
-                    var lastHandledAtMs = 0L
-
-                    val editText = object : EditText(ctx) {
-                        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
-                            val ic = super.onCreateInputConnection(outAttrs) ?: return null
-                            EditorInfoCompat.setContentMimeTypes(outAttrs, KEYBOARD_MEDIA_MIME_TYPES)
-                            // Chỉ dùng 1 lớp wrapper chuẩn gắn trực tiếp vào ViewCompat.setOnReceiveContentListener
-                            return InputConnectionCompat.createWrapper(this, ic, outAttrs)
-                        }
-                    }.apply {
-                        background = null
-                        // Đặt padding & minHeight trực tiếp trên EditText để toàn bộ viên thuốc đều bắt chạm & mở bàn phím ngay
-                        setPadding(padHPx, padVPx, padHPx, padVPx)
-                        minHeight = minHeightPx
-                        maxLines = 4
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-                        isClickable = true
-                        isVerticalScrollBarEnabled = true
-                        gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                        inputType = InputType.TYPE_CLASS_TEXT or
-                            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-                        setTextColor(textColorArgb)
-                        includeFontPadding = false
-                        setText(latestValue.value)
-                        setSelection(text.length)
-
-                        setOnFocusChangeListener { _, hasFocus ->
-                            isFocused = hasFocus
-                        }
-
-                        addTextChangedListener(object : TextWatcher {
-                            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                            override fun afterTextChanged(s: Editable?) {
-                                if (!syncingFromCompose[0]) {
-                                    val next = s?.toString().orEmpty()
-                                    if (next != lastEmittedText[0]) {
-                                        lastEmittedText[0] = next
-                                        latestOnValueChange.value(next)
-                                    }
-                                }
-                            }
-                        })
-
-                        // Hợp nhất nhận GIF / Sticker / Emoji Kitchen từ Gboard, Samsung, OPPO & dán Clipboard trên luồng nền IO
-                        ViewCompat.setOnReceiveContentListener(this, KEYBOARD_MEDIA_MIME_TYPES) { _, payload ->
-                            val clip = payload.clip
-                            var foundUri: Uri? = null
-                            var foundMime: String? = null
-                            for (idx in 0 until clip.itemCount) {
-                                val itemUri = clip.getItemAt(idx)?.uri ?: continue
-                                val descMime = if (clip.description.mimeTypeCount > 0) {
-                                    clip.description.getMimeType(0)
-                                } else null
-                                val realMime = descMime?.takeIf { it != "image/*" }
-                                    ?: try { ctx.contentResolver.getType(itemUri) } catch (_: Exception) { null }
-                                if (realMime == null ||
-                                    realMime.startsWith("image/", ignoreCase = true) ||
-                                    realMime == "application/octet-stream"
+            if (foundUri != null) {
+                val now = System.currentTimeMillis()
+                if (foundUri != lastHandledUri || now - lastHandledAtMs >= 600L) {
+                    lastHandledUri = foundUri
+                    lastHandledAtMs = now
+                    val uriCopy = foundUri
+                    val mimeCopy = foundMime
+                    // Giữ tham chiếu transferableContent trong lúc đọc ở Dispatchers.IO để không mất quyền đọc tạm
+                    val keptContent = transferableContent
+                    latestReceiveScope.value.launch(Dispatchers.IO) {
+                        val captured = SharedMediaCloudSync.captureUriToTempFile(appCtx, uriCopy, mimeCopy)
+                        @Suppress("UNUSED_VARIABLE")
+                        val holdRef = keptContent
+                        withContext(Dispatchers.Main) {
+                            captured.onSuccess { media ->
+                                latestOnMediaReceived.value(
+                                    Uri.fromFile(media.tempFile),
+                                    media.mimeType
                                 ) {
-                                    foundUri = itemUri
-                                    foundMime = realMime
-                                    break
-                                }
-                            }
-                            if (foundUri != null) {
-                                val now = System.currentTimeMillis()
-                                if (foundUri != lastHandledUri || now - lastHandledAtMs >= 600L) {
-                                    lastHandledUri = foundUri
-                                    lastHandledAtMs = now
-                                    val uriCopy = foundUri
-                                    val mimeCopy = foundMime
-                                    // Giữ tham chiếu payload trong lúc đọc ở Dispatchers.IO để không mất quyền đọc tạm của bàn phím
-                                    val keptPayload = payload
-                                    val appCtx = ctx.applicationContext
-                                    latestReceiveScope.value.launch(Dispatchers.IO) {
-                                        val captured = SharedMediaCloudSync.captureUriToTempFile(appCtx, uriCopy, mimeCopy)
-                                        // Tham chiếu tường minh đảm bảo keptPayload không bị GC trước khi đọc xong
-                                        @Suppress("UNUSED_VARIABLE")
-                                        val holdRef = keptPayload
-                                        withContext(Dispatchers.Main) {
-                                            captured.onSuccess { media ->
-                                                latestOnMediaReceived.value(
-                                                    Uri.fromFile(media.tempFile),
-                                                    media.mimeType
-                                                ) {
-                                                    try {
-                                                        media.tempFile.delete()
-                                                    } catch (_: Exception) {
-                                                    }
-                                                }
-                                            }.onFailure { err ->
-                                                Toast.makeText(
-                                                    appCtx,
-                                                    err.message ?: "Không nhận được GIF/Sticker.",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        }
+                                    try {
+                                        media.tempFile.delete()
+                                    } catch (_: Exception) {
                                     }
                                 }
-                                null
-                            } else {
-                                payload
+                            }.onFailure { err ->
+                                Toast.makeText(
+                                    appCtx,
+                                    err.message ?: "Không nhận được GIF/Sticker.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
-                        }
-                    }
-
-                    editTextRef = editText
-                    editText
-                },
-                update = { et ->
-                    if (et.currentTextColor != textColorArgb) {
-                        et.setTextColor(textColorArgb)
-                    }
-                    // Chỉ ghi đè ngược khi giá trị thay đổi từ bên ngoài (vd: bấm Gửi xoá về rỗng hoặc đổi hội thoại)
-                    if (value != lastEmittedText[0]) {
-                        val cur = et.text?.toString().orEmpty()
-                        lastEmittedText[0] = value
-                        if (cur != value) {
-                            syncingFromCompose[0] = true
-                            et.setText(value)
-                            et.setSelection(value.length)
-                            syncingFromCompose[0] = false
                         }
                     }
                 }
-            )
+                return null
+            } else {
+                return transferableContent
+            }
+            }
         }
     }
+
+    BasicTextField(
+        state = state,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(
+            color = MaterialTheme.colorScheme.onSurface
+        ),
+        cursorBrush = SolidColor(focusAccent),
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.Sentences
+        ),
+        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4),
+        decorator = { innerTextField ->
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = fieldBackgroundColor,
+                border = BorderStroke(borderWidth, borderColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    if (state.text.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+            }
+        },
+        modifier = modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { focusState ->
+                isFocused = focusState.isFocused
+            }
+            .contentReceiver(receiveContentListener)
+    )
 }

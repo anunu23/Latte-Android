@@ -246,15 +246,8 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            DisplayRefreshRateManager.applyOptimalRefreshRate(
-                this,
-                DisplayRefreshRateManager.state.value.autoHighRateEnabled
-            )
-        }
-    }
+    // onCreate() và onResume() đã áp dụng tần số quét tối ưu; không gọi lại ở onWindowFocusChanged
+    // để tránh WindowManager relayout cửa sổ mỗi lần đóng ModalBottomSheet/Dialog/Menu hay bật bàn phím.
 
     override fun onPause() {
         super.onPause()
