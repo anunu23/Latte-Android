@@ -185,6 +185,13 @@ data class ChatConversation(
     val syncRoomId: String = ""
 )
 
+@Serializable
+data class ConversationMetaState(
+    val typingByUid: Map<String, Boolean> = emptyMap(),
+    val deliveredAtByUid: Map<String, Long> = emptyMap(),
+    val seenAtByUid: Map<String, Long> = emptyMap()
+)
+
 /**
  * Ô nghe nhạc (Kết nối với người lạ):
  * - host: Avatar của người mời nghe nhạc.

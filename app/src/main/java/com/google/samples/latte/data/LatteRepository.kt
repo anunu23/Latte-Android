@@ -11,6 +11,7 @@ import com.google.firebase.database.ValueEventListener
 import com.google.samples.latte.model.AppNotification
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.ChatMessage
+import com.google.samples.latte.model.ConversationMetaState
 import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.FriendRequestState
 import com.google.samples.latte.model.FriendshipStatus
@@ -194,6 +195,18 @@ class LatteRepository(context: Context) {
     private val _messagesByConv = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
     val messagesByConv: StateFlow<Map<String, List<ChatMessage>>> = _messagesByConv.asStateFlow()
 
+    private val _convMetaById = MutableStateFlow<Map<String, ConversationMetaState>>(emptyMap())
+    val convMetaById: StateFlow<Map<String, ConversationMetaState>> = _convMetaById.asStateFlow()
+
+    private val _sendingMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    val sendingMessageIds: StateFlow<Set<String>> = _sendingMessageIds.asStateFlow()
+
+    @Volatile
+    var isAppInForeground: Boolean = false
+
+    @Volatile
+    var activeVisibleConversationId: String? = null
+
     private val _listeningBoxes = MutableStateFlow<List<ListeningBox>>(emptyList())
     val listeningBoxes: StateFlow<List<ListeningBox>> = _listeningBoxes.asStateFlow()
 
@@ -227,6 +240,10 @@ class LatteRepository(context: Context) {
     private val attachedListeners = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
     private val keptSyncedRefs = mutableListOf<DatabaseReference>()
     private val messageListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+    private val convMetaListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+    private val lastDeliveredWritten = mutableMapOf<String, Long>()
+    private val lastSeenWritten = mutableMapOf<String, Long>()
+    private val lastTypingStateSent = mutableMapOf<String, Pair<Boolean, Long>>()
     private val syncRoomListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
     private val confirmedConversations = mutableSetOf<String>()
     private val seededMessageConvs = mutableSetOf<String>()
@@ -636,6 +653,11 @@ class LatteRepository(context: Context) {
         clearedBeforeByConv.clear()
         hiddenConversations.clear()
         processedInviteIds.clear()
+        lastDeliveredWritten.clear()
+        lastSeenWritten.clear()
+        lastTypingStateSent.clear()
+        _convMetaById.value = emptyMap()
+        _sendingMessageIds.value = emptySet()
         lastPostsSnapshot = null
         lastUserConvsSnapshot = null
         lastMessageSnapshots.clear()
@@ -888,6 +910,7 @@ class LatteRepository(context: Context) {
         val database = db
         if (!signingOutUid.isNullOrBlank() && isCloudMode && database != null) {
             try {
+                clearAllTypingStatus(signingOutUid)
                 database.getReference("users/$signingOutUid/isOnline").setValue(false)
             } catch (_: Exception) {
             }
@@ -924,6 +947,14 @@ class LatteRepository(context: Context) {
         }
         syncRoomListeners.clear()
 
+        convMetaListeners.values.forEach { (ref, listener) ->
+            try {
+                ref.removeEventListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+        convMetaListeners.clear()
+
         isCloudMode = false
         cloudUid = ""
         confirmedConversations.clear()
@@ -938,11 +969,128 @@ class LatteRepository(context: Context) {
         clearedBeforeByConv.clear()
         hiddenConversations.clear()
         processedInviteIds.clear()
+        lastDeliveredWritten.clear()
+        lastSeenWritten.clear()
+        lastTypingStateSent.clear()
+        _convMetaById.value = emptyMap()
+        _sendingMessageIds.value = emptySet()
     }
 
     private fun addTrackedListener(ref: DatabaseReference, listener: ValueEventListener) {
         ref.addValueEventListener(listener)
         attachedListeners.add(ref to listener)
+    }
+
+    private fun ensureConversationMetaListener(convId: String) {
+        val database = db ?: return
+        if (!isCloudMode || convId.isBlank() || convId in convMetaListeners) return
+        val ref = database.getReference("conversations/$convId")
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!snapshot.exists()) return
+                val typingMap = mutableMapOf<String, Boolean>()
+                for (c in snapshot.child("typing").children) {
+                    val uid = c.key ?: continue
+                    if (c.getValue(Boolean::class.java) == true) typingMap[uid] = true
+                }
+                val deliveredMap = mutableMapOf<String, Long>()
+                for (c in snapshot.child("deliveredAt").children) {
+                    val uid = c.key ?: continue
+                    val ts = (c.value as? Number)?.toLong() ?: continue
+                    if (ts > 0L) deliveredMap[uid] = ts
+                }
+                val seenMap = mutableMapOf<String, Long>()
+                for (c in snapshot.child("seenAt").children) {
+                    val uid = c.key ?: continue
+                    val ts = (c.value as? Number)?.toLong() ?: continue
+                    if (ts > 0L) seenMap[uid] = ts
+                }
+                _convMetaById.update { map ->
+                    map + (convId to ConversationMetaState(
+                        typingByUid = typingMap,
+                        deliveredAtByUid = deliveredMap,
+                        seenAtByUid = seenMap
+                    ))
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        }
+        ref.addValueEventListener(listener)
+        convMetaListeners[convId] = ref to listener
+    }
+
+    private fun updateDeliveredAtIfNeeded(convId: String, upToEpochMs: Long) {
+        if (!isCloudMode || cloudUid.isBlank() || upToEpochMs <= 0L) return
+        val prev = maxOf(
+            lastDeliveredWritten[convId] ?: 0L,
+            _convMetaById.value[convId]?.deliveredAtByUid?.get(cloudUid) ?: 0L
+        )
+        if (upToEpochMs <= prev) return
+        lastDeliveredWritten[convId] = upToEpochMs
+        _convMetaById.update { map ->
+            val cur = map[convId] ?: ConversationMetaState()
+            map + (convId to cur.copy(deliveredAtByUid = cur.deliveredAtByUid + (cloudUid to upToEpochMs)))
+        }
+        try {
+            db?.getReference("conversations/$convId/deliveredAt/$cloudUid")?.setValue(upToEpochMs)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateSeenAtIfNeeded(convId: String, upToEpochMs: Long) {
+        if (!isCloudMode || cloudUid.isBlank() || upToEpochMs <= 0L) return
+        updateDeliveredAtIfNeeded(convId, upToEpochMs)
+        val prev = maxOf(
+            lastSeenWritten[convId] ?: 0L,
+            _convMetaById.value[convId]?.seenAtByUid?.get(cloudUid) ?: 0L
+        )
+        if (upToEpochMs <= prev) return
+        lastSeenWritten[convId] = upToEpochMs
+        _convMetaById.update { map ->
+            val cur = map[convId] ?: ConversationMetaState()
+            map + (convId to cur.copy(seenAtByUid = cur.seenAtByUid + (cloudUid to upToEpochMs)))
+        }
+        try {
+            db?.getReference("conversations/$convId/seenAt/$cloudUid")?.setValue(upToEpochMs)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setTypingStatus(conversationId: String, userUid: String, isTyping: Boolean) {
+        if (conversationId.isBlank() || userUid.isBlank()) return
+        val now = System.currentTimeMillis()
+        val prev = lastTypingStateSent[conversationId]
+        if (prev != null && prev.first == isTyping && (!isTyping || now - prev.second < 3500L)) {
+            return
+        }
+        lastTypingStateSent[conversationId] = isTyping to now
+        if (!isCloudMode) {
+            _convMetaById.update { map ->
+                val cur = map[conversationId] ?: ConversationMetaState()
+                val nextTyping = if (isTyping) cur.typingByUid + (userUid to true) else cur.typingByUid - userUid
+                map + (conversationId to cur.copy(typingByUid = nextTyping))
+            }
+            return
+        }
+        try {
+            val typingRef = db?.getReference("conversations/$conversationId/typing/$userUid") ?: return
+            if (isTyping) {
+                typingRef.onDisconnect().removeValue()
+                typingRef.setValue(true)
+            } else {
+                typingRef.removeValue()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun clearAllTypingStatus(userUid: String) {
+        if (userUid.isBlank()) return
+        val activeConvIds = lastTypingStateSent.filter { it.value.first }.keys.toList()
+        activeConvIds.forEach { cId ->
+            setTypingStatus(cId, userUid, false)
+        }
     }
 
     private fun ensureMessageListener(convId: String) {
@@ -1329,6 +1477,13 @@ class LatteRepository(context: Context) {
                     } catch (_: Exception) {
                     }
                 }
+                convMetaListeners.remove(convId)?.let { (ref, listener) ->
+                    try {
+                        ref.removeEventListener(listener)
+                    } catch (_: Exception) {
+                    }
+                }
+                _convMetaById.update { it - convId }
                 continue
             }
             val partnerUid = child.child("partnerUid").getValue(String::class.java).orEmpty()
@@ -1348,6 +1503,7 @@ class LatteRepository(context: Context) {
             convs.add(conv)
             confirmedConversations.add(convId)
             ensureMessageListener(convId)
+            ensureConversationMetaListener(convId)
             ensureSyncRoomListener(syncRoomId)
         }
         _conversations.value = convs.sortedByDescending { it.lastUpdatedEpochMs }
@@ -1386,6 +1542,27 @@ class LatteRepository(context: Context) {
         }
         val sorted = msgs.sortedBy { it.createdAtEpochMs }
         _messagesByConv.update { it + (convId to sorted) }
+
+        // Tự động ghi nhận "Đã nhận" khi máy người nhận đồng bộ được tin nhắn của đối phương;
+        // nếu đang mở đúng cuộc trò chuyện đó thì ghi nhận luôn "Đã xem"!
+        val maxIncomingTs = sorted
+            .filter { it.sender.uid != cloudUid && it.type != MessageType.SYSTEM }
+            .maxOfOrNull { it.createdAtEpochMs } ?: 0L
+        if (maxIncomingTs > 0L) {
+            updateDeliveredAtIfNeeded(convId, maxIncomingTs)
+            if (isAppInForeground && activeVisibleConversationId == convId) {
+                updateSeenAtIfNeeded(convId, maxIncomingTs)
+                if (newlyArrived.isNotEmpty()) {
+                    try {
+                        db?.getReference("user_conversations/$cloudUid/$convId/unreadCount")?.setValue(0)
+                    } catch (_: Exception) {
+                    }
+                    _conversations.update { list ->
+                        list.map { if (it.id == convId) it.copy(unreadCount = 0) else it }
+                    }
+                }
+            }
+        }
 
         if (newlyArrived.isNotEmpty()) {
             val conv = _conversations.value.find { it.id == convId }
@@ -2705,7 +2882,8 @@ class LatteRepository(context: Context) {
         syncRoomId: String,
         preview: String,
         now: Long,
-        onReady: () -> Unit = {}
+        onReady: () -> Unit = {},
+        onFailed: () -> Unit = {}
     ) {
         val database = db ?: return
         if (!isCloudMode) {
@@ -2727,10 +2905,12 @@ class LatteRepository(context: Context) {
             .addOnSuccessListener {
                 confirmedConversations.add(convId)
                 ensureMessageListener(convId)
+                ensureConversationMetaListener(convId)
                 ensureSyncRoomListener(syncRoomId)
                 onReady()
             }
             .addOnFailureListener { err ->
+                onFailed()
                 reportSyncError("tạo cuộc trò chuyện", err)
             }
     }
@@ -2816,13 +2996,20 @@ class LatteRepository(context: Context) {
             val database = db ?: return
             val partnerUid = targetConv.partner.uid
             val syncRoomId = targetConv.syncRoomId.ifBlank { "sync_$conversationId" }
+            val trackSending = type != MessageType.SYSTEM
+            if (trackSending) {
+                _sendingMessageIds.update { it + msgId }
+            }
             ensureCloudConversationExists(
                 convId = conversationId,
                 myUid = safeSender.uid,
                 partnerUid = partnerUid,
                 syncRoomId = syncRoomId,
                 preview = preview,
-                now = now
+                now = now,
+                onFailed = {
+                    if (trackSending) _sendingMessageIds.update { it - msgId }
+                }
             ) {
                 try {
                     val msgMap = mutableMapOf<String, Any?>(
@@ -2846,7 +3033,13 @@ class LatteRepository(context: Context) {
                     attachedTrack?.let { msgMap["attachedTrack"] = trackToMap(it) }
                     database.getReference("messages/$conversationId/$msgId")
                         .setValue(msgMap)
-                        .addOnFailureListener { err -> reportSyncError("gửi tin nhắn", err) }
+                        .addOnSuccessListener {
+                            if (trackSending) _sendingMessageIds.update { it - msgId }
+                        }
+                        .addOnFailureListener { err ->
+                            if (trackSending) _sendingMessageIds.update { it - msgId }
+                            reportSyncError("gửi tin nhắn", err)
+                        }
 
                     if (visibleToUid.isNullOrBlank() || visibleToUid == safeSender.uid) {
                         database.getReference("user_conversations/${safeSender.uid}/$conversationId").updateChildren(
@@ -2884,6 +3077,7 @@ class LatteRepository(context: Context) {
                         )
                     }
                 } catch (e: Exception) {
+                    if (trackSending) _sendingMessageIds.update { it - msgId }
                     reportSyncError("gửi tin nhắn", e)
                 }
             }
@@ -3060,6 +3254,9 @@ class LatteRepository(context: Context) {
         confirmedConversations.remove(conversationId)
         seededMessageConvs.remove(conversationId)
 
+        if (currentUid.isNotBlank()) {
+            setTypingStatus(conversationId, currentUid, false)
+        }
         messageListeners.remove(conversationId)?.let { (ref, listener) ->
             try {
                 ref.removeEventListener(listener)
@@ -3067,6 +3264,13 @@ class LatteRepository(context: Context) {
             } catch (_: Exception) {
             }
         }
+        convMetaListeners.remove(conversationId)?.let { (ref, listener) ->
+            try {
+                ref.removeEventListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+        _convMetaById.update { it - conversationId }
 
         if (isCloudMode && currentUid.isNotBlank()) {
             try {
@@ -3116,6 +3320,12 @@ class LatteRepository(context: Context) {
             try {
                 db?.getReference("user_conversations/$cloudUid/$conversationId/unreadCount")?.setValue(0)
             } catch (_: Exception) {
+            }
+            val maxIncomingTs = _messagesByConv.value[conversationId].orEmpty()
+                .filter { it.sender.uid != cloudUid && it.type != MessageType.SYSTEM }
+                .maxOfOrNull { it.createdAtEpochMs } ?: 0L
+            if (maxIncomingTs > 0L) {
+                updateSeenAtIfNeeded(conversationId, maxIncomingTs)
             }
         } else {
             persistDemoIfNeeded()

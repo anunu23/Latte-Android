@@ -3,6 +3,11 @@ package com.google.samples.latte.ui.screens
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
@@ -41,6 +46,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,6 +77,9 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
@@ -101,6 +110,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -123,6 +133,7 @@ import coil.compose.AsyncImage
 import com.google.samples.latte.data.MediaCatalog
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.ChatMessage
+import com.google.samples.latte.model.ConversationMetaState
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.SyncPlaybackState
@@ -177,6 +188,9 @@ fun ChatScreen(
     onDeclineListenInvite: (ChatConversation, String) -> Unit = { _, _ -> },
     onCancelListenInvite: (ChatConversation, String) -> Unit = { _, _ -> },
     onExpireListenInvite: (ChatConversation, String) -> Unit = { _, _ -> },
+    convMetaById: Map<String, ConversationMetaState> = emptyMap(),
+    sendingMessageIds: Set<String> = emptySet(),
+    onTypingChanged: (convId: String, isTyping: Boolean) -> Unit = { _, _ -> },
     isCoveredByOverlay: Boolean = false,
     isRefreshingConversations: Boolean = false,
     refreshTick: Long = 0L,
@@ -251,6 +265,7 @@ fun ChatScreen(
             ConversationListView(
                 conversations = conversations,
                 messagesByConv = messagesByConv,
+                convMetaById = convMetaById,
                 syncRooms = syncRooms,
                 isRefreshing = isRefreshingConversations,
                 refreshTick = refreshTick,
@@ -332,7 +347,10 @@ fun ChatScreen(
                     onAcceptListenInvite = { inviteId -> onAcceptListenInvite(latestDisplayConv, inviteId) },
                     onDeclineListenInvite = { inviteId -> onDeclineListenInvite(latestDisplayConv, inviteId) },
                     onCancelListenInvite = { inviteId -> onCancelListenInvite(latestDisplayConv, inviteId) },
-                    onExpireListenInvite = { inviteId -> onExpireListenInvite(latestDisplayConv, inviteId) }
+                    onExpireListenInvite = { inviteId -> onExpireListenInvite(latestDisplayConv, inviteId) },
+                    convMeta = convMetaById[latestDisplayConv.id],
+                    sendingMessageIds = sendingMessageIds,
+                    onTypingChanged = { isTyping -> onTypingChanged(latestDisplayConv.id, isTyping) }
                 )
             }
         }
@@ -344,6 +362,7 @@ fun ChatScreen(
 private fun ConversationListView(
     conversations: List<ChatConversation>,
     messagesByConv: Map<String, List<ChatMessage>>,
+    convMetaById: Map<String, ConversationMetaState> = emptyMap(),
     syncRooms: Map<String, SyncPlaybackState>,
     isRefreshing: Boolean = false,
     refreshTick: Long = 0L,
@@ -499,10 +518,21 @@ private fun ConversationListView(
                                 )
                             }
                             Spacer(modifier = Modifier.height(3.dp))
+                            val isPartnerTypingInList = convMetaById[conv.id]?.typingByUid?.get(conv.partner.uid) == true
                             Text(
-                                text = if (matchedSnippet != null) "Khớp tin nhắn: $matchedSnippet" else conv.lastMessagePreview,
+                                text = when {
+                                    isPartnerTypingInList -> "Đang nhập..."
+                                    matchedSnippet != null -> "Khớp tin nhắn: $matchedSnippet"
+                                    else -> conv.lastMessagePreview
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (matchedSnippet != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontStyle = if (isPartnerTypingInList) FontStyle.Italic else FontStyle.Normal,
+                                fontWeight = if (isPartnerTypingInList) FontWeight.Medium else FontWeight.Normal,
+                                color = if (isPartnerTypingInList || matchedSnippet != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -620,7 +650,10 @@ private fun ChatRoomView(
     onAcceptListenInvite: (String) -> Unit = {},
     onDeclineListenInvite: (String) -> Unit = {},
     onCancelListenInvite: (String) -> Unit = {},
-    onExpireListenInvite: (String) -> Unit = {}
+    onExpireListenInvite: (String) -> Unit = {},
+    convMeta: ConversationMetaState? = null,
+    sendingMessageIds: Set<String> = emptySet(),
+    onTypingChanged: (Boolean) -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val haptics = LocalHapticFeedback.current
@@ -631,6 +664,32 @@ private fun ChatRoomView(
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
     var reactionTargetMsgId by remember { mutableStateOf<String?>(null) }
     var recallConfirmMsgId by remember { mutableStateOf<String?>(null) }
+    val isPartnerTyping = convMeta?.typingByUid?.get(conversation.partner.uid) == true
+    val partnerDeliveredAt = convMeta?.deliveredAtByUid?.get(conversation.partner.uid) ?: 0L
+    val partnerSeenAt = convMeta?.seenAtByUid?.get(conversation.partner.uid) ?: 0L
+    val lastMyMsgId = remember(messages, currentUser.uid) {
+        messages.lastOrNull {
+            it.sender.uid == currentUser.uid &&
+                it.type != MessageType.SYSTEM &&
+                it.inviteId.isNullOrBlank()
+        }?.id
+    }
+
+    // Đồng bộ trạng thái "Đang nhập..." (tự tắt sau 2,8 giây ngừng gõ hoặc khi rời phòng chat)
+    LaunchedEffect(conversation.id, inputText) {
+        if (inputText.isNotBlank()) {
+            onTypingChanged(true)
+            delay(2800L)
+            onTypingChanged(false)
+        } else {
+            onTypingChanged(false)
+        }
+    }
+    DisposableEffect(conversation.id) {
+        onDispose {
+            onTypingChanged(false)
+        }
+    }
 
     LaunchedEffect(openMusicSheetExternalTrigger) {
         if (openMusicSheetExternalTrigger) {
@@ -645,13 +704,15 @@ private fun ChatRoomView(
 
     var didInitialScroll by remember(conversation.id) { mutableStateOf(false) }
 
-    LaunchedEffect(conversation.id, messages.size) {
-        if (messages.isNotEmpty()) {
+    LaunchedEffect(conversation.id, messages.size, isPartnerTyping) {
+        val totalItems = messages.size + (if (isPartnerTyping) 1 else 0)
+        if (totalItems > 0) {
+            val targetIdx = totalItems - 1
             if (!didInitialScroll) {
                 didInitialScroll = true
-                listState.scrollToItem(messages.lastIndex)
+                listState.scrollToItem(targetIdx)
             } else {
-                listState.animateScrollToItem(messages.lastIndex)
+                listState.animateScrollToItem(targetIdx)
             }
         }
     }
@@ -725,10 +786,26 @@ private fun ChatRoomView(
         ) {
             items(messages, key = { it.id }, contentType = { it.type }) { msg ->
                 val isMe = msg.sender.uid == currentUser.uid
+                val isSending = msg.id in sendingMessageIds
+                val receiptStatus: MessageReceiptStatus? = if (
+                    isMe &&
+                    msg.type != MessageType.SYSTEM &&
+                    msg.inviteId.isNullOrBlank() &&
+                    (msg.id == lastMyMsgId || isSending)
+                ) {
+                    when {
+                        isSending -> MessageReceiptStatus.SENDING
+                        partnerSeenAt >= msg.createdAtEpochMs && partnerSeenAt > 0L -> MessageReceiptStatus.SEEN
+                        partnerDeliveredAt >= msg.createdAtEpochMs && partnerDeliveredAt > 0L -> MessageReceiptStatus.DELIVERED
+                        else -> MessageReceiptStatus.SENT
+                    }
+                } else null
                 Box(modifier = Modifier.animateItem()) {
                     ChatMessageBubble(
                     message = msg,
                     isMe = isMe,
+                    partner = conversation.partner,
+                    receiptStatus = receiptStatus,
                     onLongPress = {
                         if (!msg.isRecalled && msg.type != MessageType.SYSTEM) {
                             reactionTargetMsgId = msg.id
@@ -757,6 +834,15 @@ private fun ChatRoomView(
                         }
                     },
                     onOpenVideo = { url -> activeVideoUrl = url }
+                    )
+                }
+            }
+
+            if (isPartnerTyping) {
+                item(key = "partner_typing_indicator", contentType = "typing") {
+                    TypingIndicatorBubble(
+                        partner = conversation.partner,
+                        modifier = Modifier.animateItem()
                     )
                 }
             }
@@ -819,8 +905,10 @@ private fun ChatRoomView(
                     FilledTonalIconButton(
                         enabled = inputText.isNotBlank(),
                         onClick = {
-                            onSendMessage(MessageType.TEXT, inputText.trim(), "", "", "", null)
+                            val textToSend = inputText.trim()
+                            onTypingChanged(false)
                             inputText = ""
+                            onSendMessage(MessageType.TEXT, textToSend, "", "", "", null)
                         },
                         modifier = Modifier.size(48.dp)
                     ) {
@@ -1373,11 +1461,20 @@ private fun ChatRoomView(
     }
 }
 
+private enum class MessageReceiptStatus {
+    SENDING,
+    SENT,
+    DELIVERED,
+    SEEN
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
+    partner: UserProfile = UserProfile(),
+    receiptStatus: MessageReceiptStatus? = null,
     onLongPress: () -> Unit,
     onOpenImage: (ChatMessage, Rect?) -> Unit,
     onOpenVideo: (String) -> Unit,
@@ -1701,6 +1798,8 @@ private fun ChatMessageBubble(
                     )
                 }
             }
+
+            MessageType.SYSTEM -> Unit
         }
 
         if (message.reactions.isNotEmpty()) {
@@ -1714,6 +1813,131 @@ private fun ChatMessageBubble(
                     text = message.reactions.values.joinToString(" "),
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        if (isMe && receiptStatus != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 3.dp, end = 4.dp)
+            ) {
+                when (receiptStatus) {
+                    MessageReceiptStatus.SENDING -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = "Đang gửi",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Đang gửi",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                    }
+                    MessageReceiptStatus.SENT -> {
+                        Icon(
+                            imageVector = Icons.Rounded.Done,
+                            contentDescription = "Đã gửi",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Đã gửi",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                        )
+                    }
+                    MessageReceiptStatus.DELIVERED -> {
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = "Đã nhận",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Đã nhận",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                        )
+                    }
+                    MessageReceiptStatus.SEEN -> {
+                        UserAvatar(user = partner, size = 14.dp, showOnlineBadge = false)
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = "Đã xem",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Đã xem",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypingIndicatorBubble(
+    partner: UserProfile,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "typing_dots")
+    val dot1 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+        label = "d1"
+    )
+    val dot2 by transition.animateFloat(
+        initialValue = -2f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 120), RepeatMode.Reverse),
+        label = "d2"
+    )
+    val dot3 by transition.animateFloat(
+        initialValue = -4f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(420, delayMillis = 240), RepeatMode.Reverse),
+        label = "d3"
+    )
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Start
+    ) {
+        UserAvatar(user = partner, size = 26.dp, showOnlineBadge = false)
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                listOf(dot1, dot2, dot3).forEach { yOffset ->
+                    Box(
+                        modifier = Modifier
+                            .offset(y = yOffset.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f))
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Đang nhập...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

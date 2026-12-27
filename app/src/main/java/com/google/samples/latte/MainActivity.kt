@@ -222,7 +222,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as? LatteApp)?.isAppInForeground = true
+        (application as? LatteApp)?.let {
+            it.isAppInForeground = true
+            it.repository.isAppInForeground = true
+        }
         // Đảm bảo giữ nguyên tần số quét cao sau khi người dùng quay lại ứng dụng từ đa nhiệm
         DisplayRefreshRateManager.applyOptimalRefreshRate(
             this,
@@ -246,6 +249,11 @@ class MainActivity : ComponentActivity() {
             it.isAppInForeground = false
             it.visibleConversationId = null
             it.isViewingNotificationsTab = false
+            it.repository.isAppInForeground = false
+            it.repository.activeVisibleConversationId = null
+            it.authRepository.currentUser.value?.uid?.let { uid ->
+                it.repository.clearAllTypingStatus(uid)
+            }
         }
         BackgroundAudioController.ensureBackgroundAudioAlive()
     }
@@ -284,6 +292,8 @@ fun LatteAppRoot(
     val posts by vm.posts.collectAsStateWithLifecycle()
     val conversations by vm.conversations.collectAsStateWithLifecycle()
     val messagesByConv by vm.messagesByConv.collectAsStateWithLifecycle()
+    val convMetaById by vm.convMetaById.collectAsStateWithLifecycle()
+    val sendingMessageIds by vm.sendingMessageIds.collectAsStateWithLifecycle()
     val listeningBoxes by vm.listeningBoxes.collectAsStateWithLifecycle()
     val syncRooms by vm.syncRooms.collectAsStateWithLifecycle()
     val activeSyncState by vm.activeSyncState.collectAsStateWithLifecycle()
@@ -473,10 +483,14 @@ fun LatteAppRoot(
             LaunchedEffect(currentTab, inDetailChatRoom, activeChatConv?.id, viewingProfileUid) {
                 val app = context.applicationContext as? LatteApp
                 val conv = activeChatConv
-                app?.visibleConversationId = if (inDetailChatRoom) conv?.id else null
+                val visibleConv = if (inDetailChatRoom && viewingProfileUid == null) conv?.id else null
+                app?.visibleConversationId = visibleConv
+                app?.repository?.isAppInForeground = app?.isAppInForeground ?: true
+                app?.repository?.activeVisibleConversationId = visibleConv
                 app?.isViewingNotificationsTab = currentTab == MainTab.NOTIFICATIONS && viewingProfileUid == null
-                if (inDetailChatRoom && conv != null) {
+                if (visibleConv != null && conv != null) {
                     MessageNotificationHelper.cancelForConversation(context, conv.id)
+                    vm.repository.markConversationRead(conv.id)
                 }
                 if (inDetailChatRoom && conv != null && activeSyncState == null) {
                     val room = syncRooms[conv.syncRoomId]
@@ -685,9 +699,15 @@ fun LatteAppRoot(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
+                                                val partnerIsTyping = convMetaById[detailConv.id]?.typingByUid?.get(detailConv.partner.uid) == true
                                                 Text(
-                                                    text = if (detailConv.partner.isOnline) "Đang hoạt động" else "Ngoại tuyến",
+                                                    text = when {
+                                                        partnerIsTyping -> "Đang nhập..."
+                                                        detailConv.partner.isOnline -> "Đang hoạt động"
+                                                        else -> "Ngoại tuyến"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (partnerIsTyping) FontWeight.SemiBold else FontWeight.Normal,
                                                     color = MaterialTheme.colorScheme.primary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -954,6 +974,11 @@ fun LatteAppRoot(
                                 },
                                 onExpireListenInvite = { _, _ ->
                                     vm.checkAndExpireListenInvites()
+                                },
+                                convMetaById = convMetaById,
+                                sendingMessageIds = sendingMessageIds,
+                                onTypingChanged = { convId, isTyping ->
+                                    vm.setTypingStatus(convId, isTyping)
                                 },
                                 isCoveredByOverlay = viewingProfileUid != null || showSettingsSheet,
                                 isRefreshingConversations = isRefreshingChat,

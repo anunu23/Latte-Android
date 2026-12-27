@@ -43,6 +43,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val posts = repository.posts
     val conversations = repository.conversations
     val messagesByConv = repository.messagesByConv
+    val convMetaById = repository.convMetaById
+    val sendingMessageIds = repository.sendingMessageIds
     val listeningBoxes = repository.listeningBoxes
     val syncRooms = repository.syncRooms
     val activeSyncRoomId = repository.activeSyncRoomId
@@ -526,6 +528,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (repository.deleteConversation(conversation.id, user.uid)) {
             _snackbarMessage.value = "Đã xoá cuộc trò chuyện với ${conversation.partner.displayName}"
         }
+    }
+
+    fun setTypingStatus(conversationId: String, isTyping: Boolean) {
+        val user = currentUser.value ?: return
+        repository.setTypingStatus(conversationId, user.uid, isTyping)
     }
 
     fun recallMessage(conversationId: String, messageId: String) {
