@@ -65,7 +65,9 @@ data class PostComment(
     val postId: String = "",
     val author: UserProfile = UserProfile(),
     val text: String = "",
-    val createdAtEpochMs: Long = System.currentTimeMillis()
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val parentCommentId: String? = null,
+    val replyToName: String? = null
 )
 
 @Serializable

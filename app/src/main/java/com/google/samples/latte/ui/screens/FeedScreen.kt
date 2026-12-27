@@ -4,7 +4,12 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +45,7 @@ import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -65,10 +71,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,7 +88,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,8 +102,11 @@ import coil.compose.AsyncImage
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.MusicTrack
+import com.google.samples.latte.model.PostComment
 import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.ui.components.ImageViewerDialog
 import com.google.samples.latte.ui.components.MusicSourceBadge
+import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.util.TimeFormatters
@@ -104,7 +121,7 @@ fun FeedScreen(
     isResolvingLink: Boolean,
     onCreatePost: (text: String, images: List<String>, youtubeUrl: String) -> Unit,
     onToggleLike: (String) -> Unit,
-    onAddComment: (postId: String, commentText: String) -> Unit,
+    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
     onPlayAttachedTrack: (MusicTrack) -> Unit,
@@ -120,6 +137,7 @@ fun FeedScreen(
     var showComposerSheet by remember { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
+    var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -201,6 +219,16 @@ fun FeedScreen(
                         onCommentClick = { activeCommentPostId = post.id },
                         onShareClick = { activeSharePost = post },
                         onPlayTrack = onPlayAttachedTrack,
+                        onOpenImage = { urls, index, authorName, timeLabel ->
+                            val viewerItems = urls.map { url ->
+                                ViewerImageItem(
+                                    url = url,
+                                    senderName = authorName,
+                                    subtitle = timeLabel
+                                )
+                            }
+                            activeImageViewer = viewerItems to index
+                        },
                         refreshTick = feedRefreshTick
                     )
                 }
@@ -242,6 +270,15 @@ fun FeedScreen(
         }
     }
 
+    // Trình xem ảnh toàn màn hình (vuốt ngang giữa các ảnh album, phóng to 2 ngón, vuốt xuống để đóng)
+    activeImageViewer?.let { (items, startIndex) ->
+        ImageViewerDialog(
+            items = items,
+            initialIndex = startIndex,
+            onDismiss = { activeImageViewer = null }
+        )
+    }
+
     // BottomSheet Tạo Bài Viết (Hỗ trợ chỉ chữ, chỉ ảnh, hoặc chữ + nhiều ảnh + nhạc YT)
     if (showComposerSheet) {
         CreatePostModalSheet(
@@ -261,7 +298,9 @@ fun FeedScreen(
         CommentsModalSheet(
             post = commentTargetPost,
             onDismiss = { activeCommentPostId = null },
-            onSendComment = { text -> onAddComment(commentTargetPost.id, text) }
+            onSendComment = { text, parentCommentId, replyToName ->
+                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName)
+            }
         )
     }
 
@@ -348,6 +387,7 @@ private fun FeedPostCard(
     onCommentClick: () -> Unit,
     onShareClick: () -> Unit,
     onPlayTrack: (MusicTrack) -> Unit,
+    onOpenImage: (urls: List<String>, index: Int, authorName: String, timeLabel: String) -> Unit,
     refreshTick: Long = 0L
 ) {
     val motion = LocalMotionProfile.current
@@ -400,30 +440,57 @@ private fun FeedPostCard(
             // Hình ảnh đính kèm (1 ảnh hoặc nhiều ảnh bo góc chuẩn Google Photos)
             if (post.imageUrls.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
+                val postTimeLabel = remember(post.createdAtEpochMs, refreshTick) {
+                    TimeFormatters.relativeTimeVi(post.createdAtEpochMs)
+                }
                 if (post.imageUrls.size == 1) {
                     AsyncImage(
                         model = post.imageUrls.first(),
-                        contentDescription = "Ảnh bài viết",
+                        contentDescription = "Ảnh bài viết (chạm để phóng to)",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 190.dp, max = 280.dp)
                             .clip(RoundedCornerShape(20.dp))
+                            .clickable {
+                                onOpenImage(post.imageUrls, 0, post.author.displayName, postTimeLabel)
+                            }
                     )
                 } else {
                     LazyRow(
                         modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(post.imageUrls) { imgUrl ->
-                            AsyncImage(
-                                model = imgUrl,
-                                contentDescription = "Album ảnh",
-                                contentScale = ContentScale.Crop,
+                        itemsIndexed(post.imageUrls) { idx, imgUrl ->
+                            Box(
                                 modifier = Modifier
                                     .size(width = 240.dp, height = 210.dp)
                                     .clip(RoundedCornerShape(20.dp))
-                            )
+                                    .clickable {
+                                        onOpenImage(post.imageUrls, idx, post.author.displayName, postTimeLabel)
+                                    }
+                            ) {
+                                AsyncImage(
+                                    model = imgUrl,
+                                    contentDescription = "Album ảnh (chạm để phóng to)",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}/${post.imageUrls.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -482,54 +549,112 @@ private fun FeedPostCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // 3 NÚT TƯƠNG TÁC BÊN DƯỚI BÀI VIẾT: YÊU THÍCH • BÌNH LUẬN • CHIA SẺ
+            // Thanh tương tác thu gọn (icon + số đếm) giúp tiết kiệm diện tích và không bị tràn chữ
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onLikeClick() }) {
-                    Icon(
-                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "Yêu thích",
-                        tint = heartColor,
-                        modifier = Modifier.graphicsLayer { scaleX = heartScale; scaleY = heartScale }
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Yêu thích (${post.likedByUids.size})",
-                        color = heartColor
-                    )
+                val likeInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLikeClick()
+                    },
+                    interactionSource = likeInteraction,
+                    shape = RoundedCornerShape(50),
+                    color = if (isLiked)
+                        Color(0xFFE11D48).copy(alpha = 0.12f)
+                    else
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    modifier = Modifier.expressivePressScale(likeInteraction, pressedScale = 0.92f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = "Yêu thích",
+                            tint = heartColor,
+                            modifier = Modifier
+                                .size(17.dp)
+                                .graphicsLayer { scaleX = heartScale; scaleY = heartScale }
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = post.likedByUids.size.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = heartColor
+                        )
+                    }
                 }
 
-                TextButton(onClick = onCommentClick) {
-                    Icon(
-                        imageVector = Icons.Outlined.ChatBubbleOutline,
-                        contentDescription = "Bình luận",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Bình luận (${post.comments.size})",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                val commentInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCommentClick()
+                    },
+                    interactionSource = commentInteraction,
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    modifier = Modifier.expressivePressScale(commentInteraction, pressedScale = 0.92f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Bình luận",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = post.comments.size.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
-                TextButton(onClick = onShareClick) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = "Chia sẻ",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Chia sẻ (${post.shareCount})",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                val shareInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onShareClick()
+                    },
+                    interactionSource = shareInteraction,
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    modifier = Modifier.expressivePressScale(shareInteraction, pressedScale = 0.92f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = "Chia sẻ",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = post.shareCount.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -559,6 +684,20 @@ private fun CreatePostModalSheet(
         "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=900",
         "https://images.unsplash.com/photo-1516280440614-37939bbacd81?w=900"
     )
+
+    LaunchedEffect(threadRows.size) {
+        val parentId = pendingScrollParentId
+        if (parentId != null) {
+            val targetIdx = threadRows.indexOfLast { it.rootParentId == parentId }
+            if (targetIdx >= 0) {
+                listState.animateScrollToItem(targetIdx)
+            }
+            pendingScrollParentId = null
+        } else if (shouldScrollToBottom && threadRows.isNotEmpty()) {
+            listState.animateScrollToItem(threadRows.lastIndex)
+            shouldScrollToBottom = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -683,108 +822,342 @@ private fun CreatePostModalSheet(
     }
 }
 
+private data class CommentThreadRow(
+    val comment: PostComment,
+    val rootParentId: String,
+    val isReply: Boolean
+)
+
+private data class ReplyTarget(
+    val rootParentId: String,
+    val displayName: String
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CommentsModalSheet(
     post: FeedPost,
     onDismiss: () -> Unit,
-    onSendComment: (String) -> Unit
+    onSendComment: (text: String, parentCommentId: String?, replyToName: String?) -> Unit
 ) {
+    val configuration = LocalConfiguration.current
+    val halfScreenHeight = (configuration.screenHeightDp * 0.5f).dp
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    val focusRequester = remember { FocusRequester() }
+    val haptics = LocalHapticFeedback.current
+
     var commentInput by remember { mutableStateOf("") }
+    var replyTarget by remember { mutableStateOf<ReplyTarget?>(null) }
+    var pendingScrollParentId by remember { mutableStateOf<String?>(null) }
+    var shouldScrollToBottom by remember { mutableStateOf(false) }
+
+    // Gom nhóm bình luận cha và các phản hồi lồng bên dưới theo cấu trúc luồng 1 cấp gọn gàng
+    val threadRows = remember(post.comments) {
+        val commentIds = post.comments.map { it.id }.toSet()
+        val topLevel = post.comments.filter { it.parentCommentId == null || it.parentCommentId !in commentIds }
+        val repliesByParent = post.comments
+            .filter { it.parentCommentId != null && it.parentCommentId in commentIds }
+            .groupBy { it.parentCommentId!! }
+
+        buildList {
+            topLevel.forEach { parent ->
+                add(CommentThreadRow(comment = parent, rootParentId = parent.id, isReply = false))
+                repliesByParent[parent.id].orEmpty().forEach { reply ->
+                    add(CommentThreadRow(comment = reply, rootParentId = parent.id, isReply = true))
+                }
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 8.dp)
+                .height(halfScreenHeight)
+                .padding(horizontal = 16.dp)
         ) {
-            Text(
-                text = "Bình luận (${post.comments.size})",
-                style = MaterialTheme.typography.titleLarge
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (post.comments.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = "Chưa có bình luận nào. Hãy là người đầu tiên chia sẻ cảm nghĩ!",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 24.dp)
+                    text = "Bình luận (${post.comments.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Đóng bình luận",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            if (threadRows.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Chưa có bình luận nào. Hãy chia sẻ cảm nghĩ đầu tiên!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
                         .stretchOverscroll(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(post.comments, key = { it.id }) { comment ->
-                        Row(verticalAlignment = Alignment.Top) {
-                            UserAvatar(user = comment.author, size = 34.dp)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = comment.author.displayName,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = TimeFormatters.relativeTimeVi(comment.createdAtEpochMs),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        text = comment.text,
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
+                    items(
+                        items = threadRows,
+                        key = { it.comment.id },
+                        contentType = { if (it.isReply) "reply" else "comment" }
+                    ) { row ->
+                        CommentThreadItem(
+                            row = row,
+                            onReplyClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                replyTarget = ReplyTarget(
+                                    rootParentId = row.rootParentId,
+                                    displayName = row.comment.author.displayName
+                                )
+                                try {
+                                    focusRequester.requestFocus()
+                                } catch (_: Exception) {
                                 }
+                            },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            AnimatedVisibility(
+                visible = replyTarget != null,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+            ) {
+                replyTarget?.let { target ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Reply,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Đang trả lời ${target.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { replyTarget = null },
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Huỷ trả lời",
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 10.dp)
             ) {
                 OutlinedTextField(
                     value = commentInput,
                     onValueChange = { commentInput = it },
-                    placeholder = { Text("Viết bình luận...") },
+                    placeholder = {
+                        Text(
+                            text = replyTarget?.let { "Trả lời ${it.displayName}..." } ?: "Viết bình luận...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     shape = RoundedCornerShape(50),
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 IconButton(
                     enabled = commentInput.isNotBlank(),
                     onClick = {
-                        onSendComment(commentInput)
+                        val trimmed = commentInput.trim()
+                        val target = replyTarget
+                        onSendComment(
+                            trimmed,
+                            target?.rootParentId,
+                            target?.displayName
+                        )
                         commentInput = ""
+                        replyTarget = null
+                        if (target != null) {
+                            pendingScrollParentId = target.rootParentId
+                        } else {
+                            shouldScrollToBottom = true
+                        }
                     }
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
                         contentDescription = "Gửi bình luận",
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = if (commentInput.isNotBlank())
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun CommentThreadItem(
+    row: CommentThreadRow,
+    onReplyClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val comment = row.comment
+    val isReply = row.isReply
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = if (isReply) 38.dp else 0.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        if (isReply) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 8.dp, top = 4.dp)
+                    .width(2.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            )
+        }
+
+        UserAvatar(
+            user = comment.author,
+            size = if (isReply) 26.dp else 32.dp
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (isReply)
+                    MaterialTheme.colorScheme.surfaceContainer
+                else
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = comment.author.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = TimeFormatters.relativeTimeVi(comment.createdAtEpochMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(1.dp))
+                    if (!comment.replyToName.isNullOrBlank()) {
+                        val mentionColor = MaterialTheme.colorScheme.primary
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) {
+                                    append("@${comment.replyToName} ")
+                                }
+                                append(comment.text)
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        Text(
+                            text = comment.text,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .padding(start = 8.dp, top = 2.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onReplyClick)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Reply,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "Trả lời",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

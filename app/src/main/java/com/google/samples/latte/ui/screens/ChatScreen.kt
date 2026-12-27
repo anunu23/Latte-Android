@@ -116,7 +116,9 @@ import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.GoogleEqualizerBars
+import com.google.samples.latte.ui.components.ImageViewerDialog
 import com.google.samples.latte.ui.components.MusicSourceBadge
+import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.ui.components.VideoPlayerDialog
@@ -480,6 +482,7 @@ private fun ChatRoomView(
     var showGifSheet by remember { mutableStateOf(false) }
     var showMusicSyncSheet by remember { mutableStateOf(false) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
+    var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
     var reactionTargetMsgId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openMusicSheetExternalTrigger) {
@@ -580,6 +583,23 @@ private fun ChatRoomView(
                     message = msg,
                     isMe = isMe,
                     onLongPress = { reactionTargetMsgId = msg.id },
+                    onOpenImage = { clickedMsg ->
+                        val mediaMessages = messages.filter {
+                            (it.type == MessageType.IMAGE || it.type == MessageType.GIF) && it.mediaUrl.isNotBlank()
+                        }
+                        val items = mediaMessages.map { m ->
+                            ViewerImageItem(
+                                url = m.mediaUrl,
+                                senderName = m.sender.displayName,
+                                subtitle = TimeFormatters.relativeTimeVi(m.createdAtEpochMs),
+                                isGif = m.type == MessageType.GIF
+                            )
+                        }
+                        val startIdx = mediaMessages.indexOfFirst { it.id == clickedMsg.id }.coerceAtLeast(0)
+                        if (items.isNotEmpty()) {
+                            activeImageViewer = items to startIdx
+                        }
+                    },
                     onOpenVideo = { url -> activeVideoUrl = url }
                     )
                 }
@@ -1117,6 +1137,14 @@ private fun ChatRoomView(
         }
     }
 
+    activeImageViewer?.let { (items, startIndex) ->
+        ImageViewerDialog(
+            items = items,
+            initialIndex = startIndex,
+            onDismiss = { activeImageViewer = null }
+        )
+    }
+
     activeVideoUrl?.let { url ->
         VideoPlayerDialog(videoUrl = url, onDismiss = { activeVideoUrl = null })
     }
@@ -1128,6 +1156,7 @@ private fun ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
     onLongPress: () -> Unit,
+    onOpenImage: (ChatMessage) -> Unit,
     onOpenVideo: (String) -> Unit
 ) {
     val bubbleShape = if (isMe) {
@@ -1162,7 +1191,10 @@ private fun ChatMessageBubble(
                     shape = bubbleShape,
                     modifier = Modifier
                         .widthIn(max = 260.dp)
-                        .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                        .combinedClickable(
+                            onClick = { onOpenImage(message) },
+                            onLongClick = onLongPress
+                        )
                 ) {
                     Box {
                         AsyncImage(

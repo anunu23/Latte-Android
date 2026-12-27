@@ -8,11 +8,28 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.decode.VideoFrameDecoder
 import com.google.firebase.FirebaseApp
+import com.google.samples.latte.data.AuthRepository
+import com.google.samples.latte.data.LatteRepository
+import com.google.samples.latte.model.UserProfile
+import com.google.samples.latte.notification.MessageNotificationHelper
 
 class LatteApp : Application(), ImageLoaderFactory {
 
     var isFirebaseConfigured: Boolean = false
         private set
+
+    lateinit var authRepository: AuthRepository
+        private set
+
+    lateinit var repository: LatteRepository
+        private set
+
+    // Theo dõi màn hình hội thoại đang mở để không bật thông báo trùng khi người dùng đang đọc trực tiếp
+    @Volatile
+    var isAppInForeground: Boolean = false
+
+    @Volatile
+    var visibleConversationId: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -20,6 +37,28 @@ class LatteApp : Application(), ImageLoaderFactory {
             FirebaseApp.initializeApp(this) != null || FirebaseApp.getApps(this).isNotEmpty()
         } catch (_: Exception) {
             false
+        }
+
+        authRepository = AuthRepository()
+        repository = LatteRepository(this)
+        MessageNotificationHelper.createChannel(this)
+
+        repository.onIncomingMessageListener = { conversation, message ->
+            val selfUser = authRepository.currentUser.value ?: UserProfile(
+                uid = "me_local",
+                displayName = "Bạn",
+                email = ""
+            )
+            val isViewingSameChat = isAppInForeground && visibleConversationId == conversation.id
+            if (!isViewingSameChat && message.sender.uid != selfUser.uid) {
+                val recent = repository.getRecentMessages(conversation.id, limit = 5)
+                MessageNotificationHelper.showIncomingMessageNotification(
+                    context = this,
+                    conversation = conversation,
+                    recentMessages = recent,
+                    selfUser = selfUser
+                )
+            }
         }
     }
 

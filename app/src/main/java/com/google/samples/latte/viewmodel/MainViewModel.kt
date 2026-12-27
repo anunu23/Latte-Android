@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.samples.latte.LatteApp
 import com.google.samples.latte.data.AuthRepository
 import com.google.samples.latte.data.LatteRepository
 import com.google.samples.latte.model.ChatConversation
@@ -26,8 +27,9 @@ import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    val authRepository = AuthRepository()
-    val repository = LatteRepository(application)
+    private val latteApp = application as LatteApp
+    val authRepository: AuthRepository = latteApp.authRepository
+    val repository: LatteRepository = latteApp.repository
 
     val currentUser = authRepository.currentUser
     val posts = repository.posts
@@ -144,9 +146,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.toggleLikePost(postId, user.uid)
     }
 
-    fun commentOnPost(postId: String, text: String) {
+    fun commentOnPost(
+        postId: String,
+        text: String,
+        parentCommentId: String? = null,
+        replyToName: String? = null
+    ) {
         val user = currentUser.value ?: return
-        repository.addComment(postId, user, text)
+        repository.addComment(postId, user, text, parentCommentId, replyToName)
     }
 
     fun sharePostToChat(postId: String, conversation: ChatConversation, summaryText: String, track: MusicTrack?) {
@@ -315,6 +322,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarMessage.value = "Đã đổi nhạc đồng bộ: ${track.title}"
             }.onFailure {
                 _snackbarMessage.value = "Link YouTube / YT Music không hợp lệ"
+            }
+        }
+    }
+
+    private var demoIncomingCursor = 0
+
+    /**
+     * Hẹn giờ gửi 1 tin nhắn mẫu đến sau delayMs để người dùng kiểm tra thực tế:
+     * banner thông báo heads-up, tên người gửi, nội dung, nút Trả lời trực tiếp và Mở tin nhắn.
+     */
+    fun scheduleDemoIncomingNotification(delayMs: Long = 3000L) {
+        viewModelScope.launch {
+            delay(delayMs)
+            val conversations = repository.conversations.value
+            val targetConv = conversations.firstOrNull { it.id != latteApp.visibleConversationId }
+                ?: conversations.firstOrNull()
+                ?: return@launch
+
+            val sampleStep = demoIncomingCursor % 2
+            demoIncomingCursor++
+
+            if (sampleStep == 0) {
+                repository.receiveIncomingMessage(
+                    conversationId = targetConv.id,
+                    sender = targetConv.partner,
+                    type = MessageType.TEXT,
+                    text = "Ê cậu ơi, tối nay rảnh không? Vào Latte nghe nhạc chung nhé! 🎧",
+                    suppressUnread = latteApp.isAppInForeground && latteApp.visibleConversationId == targetConv.id
+                )
+            } else {
+                repository.receiveIncomingMessage(
+                    conversationId = targetConv.id,
+                    sender = targetConv.partner,
+                    type = MessageType.IMAGE,
+                    text = "Vừa chụp góc cà phê này đẹp quá, bấm vào xem thử đi!",
+                    mediaUrl = "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=1080",
+                    suppressUnread = latteApp.isAppInForeground && latteApp.visibleConversationId == targetConv.id
+                )
             }
         }
     }

@@ -32,6 +32,8 @@ class LatteRepository(context: Context) {
     private val _serverClockOffsetMs = MutableStateFlow(0L)
     val serverClockOffsetMs: StateFlow<Long> = _serverClockOffsetMs.asStateFlow()
 
+    var onIncomingMessageListener: ((ChatConversation, ChatMessage) -> Unit)? = null
+
     // Người dùng mẫu cho không gian mạng xã hội sống động
     private val userLanAnh = UserProfile(
         uid = "u_lananh",
@@ -132,6 +134,15 @@ class LatteRepository(context: Context) {
                         author = userHoangNam,
                         text = "Beat này nghe tập trung code cực kỳ luôn!",
                         createdAtEpochMs = System.currentTimeMillis() - 900_000L
+                    ),
+                    PostComment(
+                        id = "c_1_r1",
+                        postId = "post_1",
+                        author = userLanAnh,
+                        text = "Đúng rồi, bật thêm chế độ lặp lại nữa là hết sảy!",
+                        createdAtEpochMs = System.currentTimeMillis() - 600_000L,
+                        parentCommentId = "c_1",
+                        replyToName = userHoangNam.displayName
                     )
                 ),
                 shareCount = 5,
@@ -419,14 +430,22 @@ class LatteRepository(context: Context) {
         }
     }
 
-    fun addComment(postId: String, author: UserProfile, text: String) {
+    fun addComment(
+        postId: String,
+        author: UserProfile,
+        text: String,
+        parentCommentId: String? = null,
+        replyToName: String? = null
+    ) {
         if (text.isBlank()) return
         val comment = PostComment(
             id = "cmt_${UUID.randomUUID().toString().take(8)}",
             postId = postId,
             author = author,
             text = text.trim(),
-            createdAtEpochMs = System.currentTimeMillis()
+            createdAtEpochMs = System.currentTimeMillis(),
+            parentCommentId = parentCommentId,
+            replyToName = replyToName
         )
         _posts.update { current ->
             current.map { post ->
@@ -519,6 +538,74 @@ class LatteRepository(context: Context) {
         _conversations.update { list ->
             list.map { if (it.id == conversationId) it.copy(unreadCount = 0) else it }
         }
+    }
+
+    fun getConversation(conversationId: String): ChatConversation? =
+        _conversations.value.find { it.id == conversationId }
+
+    fun getRecentMessages(conversationId: String, limit: Int = 5): List<ChatMessage> =
+        _messagesByConv.value[conversationId].orEmpty().takeLast(limit)
+
+    /**
+     * Tiếp nhận tin nhắn mới đến từ người khác (từ Firebase sau này hoặc giả lập test thông báo):
+     * - Ghi tin nhắn vào hội thoại, tăng unreadCount (nếu không đang mở trực tiếp hội thoại đó).
+     * - Kích hoạt onIncomingMessageListener để bật thông báo hệ thống kèm trả lời trực tiếp.
+     */
+    fun receiveIncomingMessage(
+        conversationId: String,
+        sender: UserProfile,
+        type: MessageType = MessageType.TEXT,
+        text: String = "",
+        mediaUrl: String = "",
+        stickerEmoji: String = "",
+        stickerLabel: String = "",
+        attachedTrack: MusicTrack? = null,
+        suppressUnread: Boolean = false
+    ): ChatMessage? {
+        val targetConv = _conversations.value.find { it.id == conversationId } ?: return null
+        val message = ChatMessage(
+            id = "msg_in_${UUID.randomUUID().toString().take(8)}",
+            conversationId = conversationId,
+            sender = sender,
+            type = type,
+            text = text,
+            mediaUrl = mediaUrl,
+            stickerEmoji = stickerEmoji,
+            stickerLabel = stickerLabel,
+            attachedTrack = attachedTrack,
+            createdAtEpochMs = System.currentTimeMillis()
+        )
+        _messagesByConv.update { map ->
+            val existing = map[conversationId].orEmpty()
+            map + (conversationId to (existing + message))
+        }
+
+        val preview = when (type) {
+            MessageType.TEXT -> text
+            MessageType.IMAGE -> if (text.isNotBlank()) "📷 $text" else "📷 Đã gửi một hình ảnh"
+            MessageType.VIDEO -> "🎬 Đã gửi một video"
+            MessageType.STICKER -> "$stickerEmoji Nhãn dán: $stickerLabel"
+            MessageType.GIF -> "GIF • " + text.ifBlank { "Ảnh động" }
+            MessageType.MUSIC_SYNC -> "🎧 Nghe chung: ${attachedTrack?.title.orEmpty()}"
+        }
+
+        var updatedConv: ChatConversation = targetConv
+        _conversations.update { list ->
+            list.map { conv ->
+                if (conv.id == conversationId) {
+                    val next = conv.copy(
+                        lastMessagePreview = preview,
+                        lastUpdatedEpochMs = message.createdAtEpochMs,
+                        unreadCount = if (suppressUnread) conv.unreadCount else conv.unreadCount + 1
+                    )
+                    updatedConv = next
+                    next
+                } else conv
+            }.sortedByDescending { it.lastUpdatedEpochMs }
+        }
+
+        onIncomingMessageListener?.invoke(updatedConv, message)
+        return message
     }
 
     fun startOrOpenDirectChat(partner: UserProfile): ChatConversation {

@@ -13,7 +13,9 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import androidx.compose.runtime.DisposableEffect
+import com.google.samples.latte.notification.MessageNotificationHelper
 import com.google.samples.latte.service.MusicPlaybackService
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -126,6 +128,8 @@ enum class MainTab(
 
 class MainActivity : ComponentActivity() {
 
+    private val pendingOpenConvId = MutableStateFlow<String?>(null)
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Kết quả cấp quyền thông báo nền */ }
@@ -142,23 +146,45 @@ class MainActivity : ComponentActivity() {
         }
         // Tự động nhận diện tần số quét tối đa của tấm nền (60/90/120/144Hz) và áp dụng ngay cho Window của app
         DisplayRefreshRateManager.attachAndApply(this)
+        handleNotificationIntent(intent)
 
         setContent {
             val vm: MainViewModel = viewModel()
             val dynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
             val darkOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
+            val openConvFromNotif by pendingOpenConvId.collectAsStateWithLifecycle()
 
             LatteTheme(
                 darkThemeOverride = darkOverride,
                 dynamicColor = dynamicColor
             ) {
-                LatteAppRoot(vm = vm)
+                LatteAppRoot(
+                    vm = vm,
+                    pendingOpenConvId = openConvFromNotif,
+                    onConsumedOpenConvId = { pendingOpenConvId.value = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val shouldOpenChat = intent.getBooleanExtra(MessageNotificationHelper.EXTRA_OPEN_CHAT_TAB, false)
+        val convId = intent.getStringExtra(MessageNotificationHelper.EXTRA_OPEN_CONVERSATION_ID)
+        if (shouldOpenChat && !convId.isNullOrBlank()) {
+            pendingOpenConvId.value = convId
         }
     }
 
     override fun onResume() {
         super.onResume()
+        (application as? LatteApp)?.isAppInForeground = true
         // Đảm bảo giữ nguyên tần số quét cao sau khi người dùng quay lại ứng dụng từ đa nhiệm
         DisplayRefreshRateManager.applyOptimalRefreshRate(
             this,
@@ -178,6 +204,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        (application as? LatteApp)?.let {
+            it.isAppInForeground = false
+            it.visibleConversationId = null
+        }
         BackgroundAudioController.ensureBackgroundAudioAlive()
     }
 
@@ -197,7 +227,11 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LatteAppRoot(vm: MainViewModel) {
+fun LatteAppRoot(
+    vm: MainViewModel,
+    pendingOpenConvId: String? = null,
+    onConsumedOpenConvId: () -> Unit = {}
+) {
     val context = LocalContext.current
     val activity = context as? Activity
     val currentUser by vm.currentUser.collectAsStateWithLifecycle()
@@ -326,7 +360,12 @@ fun LatteAppRoot(vm: MainViewModel) {
             val totalUnreadChats = remember(conversations) { conversations.sumOf { it.unreadCount } }
 
             LaunchedEffect(inDetailChatRoom, activeChatConv?.id) {
+                val app = context.applicationContext as? LatteApp
                 val conv = activeChatConv
+                app?.visibleConversationId = if (inDetailChatRoom) conv?.id else null
+                if (inDetailChatRoom && conv != null) {
+                    MessageNotificationHelper.cancelForConversation(context, conv.id)
+                }
                 if (inDetailChatRoom && conv != null && activeSyncState == null) {
                     val room = syncRooms[conv.syncRoomId]
                     if (room?.currentTrack != null) {
@@ -392,6 +431,19 @@ fun LatteAppRoot(vm: MainViewModel) {
                         tabProgress.animateTo(1f, motion.tabTransitionSpec())
                         previousTab = null
                     }
+                }
+            }
+
+            // Mở thẳng đúng cuộc trò chuyện khi người dùng chạm thông báo hoặc nút "Mở tin nhắn"
+            LaunchedEffect(pendingOpenConvId, conversations.size) {
+                val targetId = pendingOpenConvId ?: return@LaunchedEffect
+                val targetConv = conversations.find { it.id == targetId }
+                if (targetConv != null) {
+                    activeChatConvId = targetConv.id
+                    vm.repository.markConversationRead(targetConv.id)
+                    MessageNotificationHelper.cancelForConversation(context, targetConv.id)
+                    switchToTab(MainTab.CHAT)
+                    onConsumedOpenConvId()
                 }
             }
 
@@ -635,7 +687,7 @@ fun LatteAppRoot(vm: MainViewModel) {
                                 isResolvingLink = isResolvingLink,
                                 onCreatePost = { text, imgs, yt -> vm.publishPost(text, imgs, yt) },
                                 onToggleLike = { postId -> vm.toggleLike(postId) },
-                                onAddComment = { postId, text -> vm.commentOnPost(postId, text) },
+                                onAddComment = { postId, text, parentId, replyTo -> vm.commentOnPost(postId, text, parentId, replyTo) },
                                 onShareToChat = { postId, conv, summary, track ->
                                     vm.sharePostToChat(postId, conv, summary, track)
                                 },
@@ -847,6 +899,15 @@ fun LatteAppRoot(vm: MainViewModel) {
                         }
                     },
                     onToggleDynamicColor = { vm.toggleDynamicColor(it) },
+                    onTestIncomingNotification = {
+                        showProfileSheet = false
+                        if (!MessageNotificationHelper.hasNotificationPermission(context)) {
+                            vm.showMessage("Bạn hãy cấp quyền Thông báo cho Latte trong Cài đặt ứng dụng để thấy banner!")
+                        } else {
+                            vm.showMessage("Tin nhắn mẫu sẽ đến sau 3 giây — bạn có thể về màn hình chính để thử!")
+                            vm.scheduleDemoIncomingNotification(3000L)
+                        }
+                    },
                     onChangeDarkTheme = { vm.setDarkThemeOverride(it) },
                     onSignOut = {
                         showProfileSheet = false

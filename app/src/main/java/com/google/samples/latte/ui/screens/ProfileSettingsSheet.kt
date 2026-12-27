@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.ButtonDefaults
@@ -46,6 +47,7 @@ fun ProfileSettingsSheet(
     refreshRateInfo: RefreshRateInfo,
     onToggleAutoHighHz: (Boolean) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
+    onTestIncomingNotification: () -> Unit = {},
     onChangeDarkTheme: (Boolean?) -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
@@ -177,6 +179,16 @@ fun ProfileSettingsSheet(
             }
 
             HorizontalDivider()
+
+            FilledTonalButton(
+                onClick = onTestIncomingNotification,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.NotificationsActive, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Thử thông báo tin nhắn mới (sau 3 giây)")
+            }
 
             FilledTonalButton(
                 onClick = onSignOut,
