@@ -29,19 +29,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.google.samples.latte.ui.theme.CrispOutEasing
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlin.math.max
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
@@ -53,6 +53,7 @@ import com.google.samples.latte.ui.theme.MorphingContainerShape
 import com.google.samples.latte.ui.theme.captureBounds
 import com.google.samples.latte.ui.theme.expressivePressScale
 import com.google.samples.latte.ui.theme.rememberBoundsHolder
+import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -282,6 +283,11 @@ fun LatteAppRoot(
     val isResolvingLink by vm.isResolvingLink.collectAsStateWithLifecycle()
     val isRefreshingFeed by vm.isRefreshingFeed.collectAsStateWithLifecycle()
     val feedRefreshTick by vm.feedRefreshTick.collectAsStateWithLifecycle()
+    val isRefreshingChat by vm.isRefreshingChat.collectAsStateWithLifecycle()
+    val chatRefreshTick by vm.chatRefreshTick.collectAsStateWithLifecycle()
+    val isRefreshingConnect by vm.isRefreshingConnect.collectAsStateWithLifecycle()
+    val isRefreshingNotifications by vm.isRefreshingNotifications.collectAsStateWithLifecycle()
+    val notificationsRefreshTick by vm.notificationsRefreshTick.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
     val useDynamicColor by vm.useDynamicColor.collectAsStateWithLifecycle()
     val darkOverride by vm.darkThemeOverride.collectAsStateWithLifecycle()
@@ -444,48 +450,32 @@ fun LatteAppRoot(
                 )
             }
 
-            // Giữ lại các tab đã mở + khởi động sớm tab còn lại lúc rảnh để ngay cả lần bấm đầu cũng phản hồi tức thì
+            // Điều hướng chuyển Tab mượt bằng cả vuốt ngang màn hình (HorizontalPager) lẫn nhấn thanh dưới
             val haptics = LocalHapticFeedback.current
             val tabScope = rememberCoroutineScope()
             var tabAnimJob by remember { mutableStateOf<Job?>(null) }
-            var previousTab by remember { mutableStateOf<MainTab?>(null) }
-            var lastSettledTab by remember { mutableStateOf(currentTab) }
-            var tabDirection by remember { mutableIntStateOf(1) }
-            val tabProgress = remember { Animatable(1f, visibilityThreshold = 0.002f) }
-            var visitedFeed by rememberSaveable { mutableStateOf(currentTab == MainTab.FEED) }
-            var visitedChat by rememberSaveable { mutableStateOf(currentTab == MainTab.CHAT) }
-            var visitedConnect by rememberSaveable { mutableStateOf(currentTab == MainTab.CONNECT) }
-            var visitedNotifications by rememberSaveable { mutableStateOf(currentTab == MainTab.NOTIFICATIONS) }
+            val pagerState = rememberPagerState(
+                initialPage = currentTab.ordinal,
+                pageCount = { MainTab.entries.size }
+            )
 
-            // Làm ấm cây Compose của 2 tab còn lại sau khung hình đầu (unplaced -> không vẽ, không tốn mạng tải ảnh)
-            LaunchedEffect(Unit) {
-                withFrameNanos { }
-                delay(180L)
-                visitedFeed = true
-                visitedChat = true
-                visitedConnect = true
-                visitedNotifications = true
+            // Đồng bộ currentTab ngay khi người dùng vuốt ngang sang trang khác
+            LaunchedEffect(pagerState.currentPage) {
+                val swipedTab = MainTab.entries.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
+                if (swipedTab != currentTab) {
+                    currentTab = swipedTab
+                }
             }
 
-            // Chuyển tab đồng bộ ngay trong callback nhấn (UNDISPATCHED) để bỏ hẳn độ trễ 1-2 frame qua LaunchedEffect
             val switchToTab: (MainTab) -> Unit = { target ->
-                when (target) {
-                    MainTab.FEED -> visitedFeed = true
-                    MainTab.CHAT -> visitedChat = true
-                    MainTab.CONNECT -> visitedConnect = true
-                    MainTab.NOTIFICATIONS -> visitedNotifications = true
-                }
-                if (target != currentTab) {
-                    val prev = currentTab
-                    previousTab = prev
-                    tabDirection = if (target.ordinal >= prev.ordinal) 1 else -1
-                    lastSettledTab = target
-                    currentTab = target
+                currentTab = target
+                if (pagerState.currentPage != target.ordinal || pagerState.isScrollInProgress) {
                     tabAnimJob?.cancel()
                     tabAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        tabProgress.snapTo(0f)
-                        tabProgress.animateTo(1f, motion.tabTransitionSpec())
-                        previousTab = null
+                        pagerState.animateScrollToPage(
+                            page = target.ordinal,
+                            animationSpec = motion.tabTransitionSpec()
+                        )
                     }
                 }
             }
@@ -779,53 +769,17 @@ fun LatteAppRoot(
                         .padding(innerPadding)
                         .consumeWindowInsets(innerPadding)
                 ) {
-                    // Render các tab đã mở chỉ qua GPU graphicsLayer (chặn flash khung đầu trước LaunchedEffect)
-                    val isPendingTabSwitch = currentTab != lastSettledTab
-                    val activePreviousTab = if (isPendingTabSwitch) lastSettledTab else previousTab
-                    val activeDirection = if (isPendingTabSwitch) {
-                        if (currentTab.ordinal >= lastSettledTab.ordinal) 1 else -1
-                    } else {
-                        tabDirection
-                    }
-
-                    val tabLayerModifier: (MainTab) -> Modifier = { tab ->
-                        val isCurrent = tab == currentTab
-                        val isPrevious = tab == activePreviousTab && tab != currentTab
-                        val shouldPlace = isCurrent || isPrevious
-                        Modifier
+                    // Vuốt ngang chuyển qua lại cả 4 tab ở 120Hz (giữ sống các tab để không mất vị trí cuộn)
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = MainTab.entries.size - 1,
+                        userScrollEnabled = !inDetailChatRoom && viewingProfileUid == null && !showSettingsSheet,
+                        modifier = Modifier
                             .fillMaxSize()
-                            .zIndex(if (isCurrent) 1f else 0f)
-                            .layout { measurable, constraints ->
-                                val placeable = measurable.measure(constraints)
-                                layout(placeable.width, placeable.height) {
-                                    if (shouldPlace) placeable.placeRelative(0, 0)
-                                }
-                            }
-                            .graphicsLayer {
-                                val p = if (isPendingTabSwitch) 0f else tabProgress.value
-                                val shiftPx = size.width * motion.tabSlideFraction
-                                if (isCurrent) {
-                                    val inv = 1f - p
-                                    translationX = activeDirection * shiftPx * inv
-                                    alpha = (0.78f + 0.22f * p).coerceIn(0f, 1f)
-                                    val s = 1f - motion.tabScaleDelta * inv
-                                    scaleX = s
-                                    scaleY = s
-                                } else if (isPrevious) {
-                                    translationX = -activeDirection * shiftPx * 0.6f * p
-                                    alpha = (1f - p * 1.25f).coerceIn(0f, 1f)
-                                    val s = 1f - motion.tabScaleDelta * p
-                                    scaleX = s
-                                    scaleY = s
-                                } else {
-                                    translationX = 0f
-                                    alpha = 0f
-                                }
-                            }
-                    }
-
-                    if (visitedFeed || currentTab == MainTab.FEED) {
-                        Box(modifier = tabLayerModifier(MainTab.FEED)) {
+                            .stretchOverscroll(Orientation.Horizontal)
+                    ) { pageIndex ->
+                        when (MainTab.entries[pageIndex]) {
+                            MainTab.FEED -> {
                             FeedScreen(
                                 currentUser = loggedInUser,
                                 posts = posts,
@@ -854,11 +808,8 @@ fun LatteAppRoot(
                                 onRefreshFeed = { vm.refreshFeed() },
                                 bottomBarInset = overlayBottomBarInset
                             )
-                        }
-                    }
-
-                    if (visitedChat || currentTab == MainTab.CHAT) {
-                        Box(modifier = tabLayerModifier(MainTab.CHAT)) {
+                            }
+                            MainTab.CHAT -> {
                             ChatScreen(
                                 currentUser = loggedInUser,
                                 conversations = conversations,
@@ -919,13 +870,13 @@ fun LatteAppRoot(
                                     }
                                 },
                                 isCoveredByOverlay = viewingProfileUid != null || showSettingsSheet,
+                                isRefreshingConversations = isRefreshingChat,
+                                refreshTick = chatRefreshTick,
+                                onRefreshConversations = { vm.refreshConversations() },
                                 bottomBarInset = overlayBottomBarInset
                             )
-                        }
-                    }
-
-                    if (visitedConnect || currentTab == MainTab.CONNECT) {
-                        Box(modifier = tabLayerModifier(MainTab.CONNECT)) {
+                            }
+                            MainTab.CONNECT -> {
                             ConnectScreen(
                                 currentUser = loggedInUser,
                                 listeningBoxes = listeningBoxes,
@@ -1016,13 +967,12 @@ fun LatteAppRoot(
                                     activeChatConvId = conv.id
                                     switchToTab(MainTab.CHAT)
                                 },
+                                isRefreshingBoxes = isRefreshingConnect,
+                                onRefreshBoxes = { vm.refreshListeningBoxes() },
                                 bottomBarInset = overlayBottomBarInset
                             )
-                        }
-                    }
-
-                    if (visitedNotifications || currentTab == MainTab.NOTIFICATIONS) {
-                        Box(modifier = tabLayerModifier(MainTab.NOTIFICATIONS)) {
+                            }
+                            MainTab.NOTIFICATIONS -> {
                             NotificationsScreen(
                                 currentUser = loggedInUser,
                                 notifications = notifications,
@@ -1067,8 +1017,12 @@ fun LatteAppRoot(
                                 onPlayAttachedTrack = { track ->
                                     vm.togglePostTrack(track, "Thông báo • ${track.artist}")
                                 },
+                                isRefreshingNotifications = isRefreshingNotifications,
+                                refreshTick = notificationsRefreshTick,
+                                onRefreshNotifications = { vm.refreshNotifications() },
                                 bottomBarInset = overlayBottomBarInset
                             )
+                            }
                         }
                     }
 

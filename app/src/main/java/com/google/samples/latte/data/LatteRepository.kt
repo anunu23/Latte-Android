@@ -573,6 +573,30 @@ class LatteRepository(context: Context) {
         }
     }
 
+    fun refreshConversations() {
+        // Sắp xếp lại cuộc trò chuyện có tin mới nhất lên đầu (sẵn sàng đồng bộ Firestore)
+        _conversations.update { current ->
+            current.sortedByDescending { it.lastUpdatedEpochMs }.toList()
+        }
+    }
+
+    fun refreshListeningBoxes() {
+        // Ưu tiên ô nghe nhạc còn trống ghế chờ và mới tạo nhất (sẵn sàng đồng bộ Firestore)
+        _listeningBoxes.update { current ->
+            current.sortedWith(
+                compareBy<ListeningBox> { if (it.guest == null) 0 else 1 }
+                    .thenByDescending { it.createdAtEpochMs }
+            )
+        }
+    }
+
+    fun refreshNotifications() {
+        // Sắp xếp lại thông báo mới nhất lên đầu (sẵn sàng đồng bộ Firestore)
+        _notifications.update { current ->
+            current.sortedByDescending { it.createdAtEpochMs }.toList()
+        }
+    }
+
     fun getUserProfile(uid: String): UserProfile? {
         knownUsersByUid[uid]?.let { return it }
         val sampleUsers = listOf(userLanAnh, userHoangNam, userThaoVy, userQuocanh)

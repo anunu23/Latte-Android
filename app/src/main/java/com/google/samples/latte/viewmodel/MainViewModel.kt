@@ -74,6 +74,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _feedRefreshTick = MutableStateFlow(0L)
     val feedRefreshTick: StateFlow<Long> = _feedRefreshTick.asStateFlow()
 
+    private val _isRefreshingChat = MutableStateFlow(false)
+    val isRefreshingChat: StateFlow<Boolean> = _isRefreshingChat.asStateFlow()
+
+    private val _chatRefreshTick = MutableStateFlow(0L)
+    val chatRefreshTick: StateFlow<Long> = _chatRefreshTick.asStateFlow()
+
+    private val _isRefreshingConnect = MutableStateFlow(false)
+    val isRefreshingConnect: StateFlow<Boolean> = _isRefreshingConnect.asStateFlow()
+
+    private val _isRefreshingNotifications = MutableStateFlow(false)
+    val isRefreshingNotifications: StateFlow<Boolean> = _isRefreshingNotifications.asStateFlow()
+
+    private val _notificationsRefreshTick = MutableStateFlow(0L)
+    val notificationsRefreshTick: StateFlow<Long> = _notificationsRefreshTick.asStateFlow()
+
     init {
         authRepository.checkExistingSession(application)
     }
@@ -241,6 +256,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _feedRefreshTick.value = System.currentTimeMillis()
             _isRefreshingFeed.value = false
             _snackbarMessage.value = "Đã làm mới Bảng tin!"
+        }
+    }
+
+    fun refreshConversations() {
+        if (_isRefreshingChat.value) return
+        viewModelScope.launch {
+            _isRefreshingChat.value = true
+            repository.refreshConversations()
+            delay(500L)
+            _chatRefreshTick.value = System.currentTimeMillis()
+            _isRefreshingChat.value = false
+            _snackbarMessage.value = "Đã làm mới Trò chuyện!"
+        }
+    }
+
+    fun refreshListeningBoxes() {
+        if (_isRefreshingConnect.value) return
+        viewModelScope.launch {
+            _isRefreshingConnect.value = true
+            repository.refreshListeningBoxes()
+            delay(500L)
+            _isRefreshingConnect.value = false
+            _snackbarMessage.value = "Đã làm mới Kết nối!"
+        }
+    }
+
+    fun refreshNotifications() {
+        if (_isRefreshingNotifications.value) return
+        viewModelScope.launch {
+            _isRefreshingNotifications.value = true
+            repository.refreshNotifications()
+            delay(500L)
+            _notificationsRefreshTick.value = System.currentTimeMillis()
+            _isRefreshingNotifications.value = false
+            _snackbarMessage.value = "Đã làm mới Thông báo!"
         }
     }
 

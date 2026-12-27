@@ -114,6 +114,7 @@ import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.PostComment
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.ImageViewerDialog
+import com.google.samples.latte.ui.components.LattePullToRefreshBox
 import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.util.TimeFormatters
@@ -151,11 +152,14 @@ fun FeedScreen(
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        LattePullToRefreshBox(
+            isRefreshing = isRefreshingFeed,
+            onRefresh = onRefreshFeed,
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .stretchOverscroll(),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 82.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -247,6 +251,8 @@ fun FeedScreen(
                     )
                 }
             }
+        }
+
         }
 
         val topBtnInteraction = remember { MutableInteractionSource() }

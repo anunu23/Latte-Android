@@ -76,6 +76,7 @@ import com.google.samples.latte.data.MediaCatalog
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.GoogleEqualizerBars
+import com.google.samples.latte.ui.components.LattePullToRefreshBox
 import com.google.samples.latte.ui.components.MusicSourceBadge
 import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.PairedMusicBoxAvatars
@@ -93,18 +94,23 @@ fun ConnectScreen(
     onSendBoxMessage: (boxId: String, text: String) -> Unit,
     onChangeBoxTrack: (boxId: String, newUrl: String) -> Unit,
     onStartDirectChatWithStranger: (UserProfile) -> Unit,
+    isRefreshingBoxes: Boolean = false,
+    onRefreshBoxes: () -> Unit = {},
     bottomBarInset: Dp = 0.dp
 ) {
     var showCreateBoxSheet by remember { mutableStateOf(false) }
     var openedBoxId by remember { mutableStateOf<String?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // LƯỚI 2 CỘT DỌC CÁC Ô NGHE NHẠC (2-COLUMN VERTICAL GRID)
+        // LƯỚI 2 CỘT DỌC CÁC Ô NGHE NHẠC (2-COLUMN VERTICAL GRID) KÈM KÉO XUỐNG LÀM MỚI
+        LattePullToRefreshBox(
+            isRefreshing = isRefreshingBoxes,
+            onRefresh = onRefreshBoxes,
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            modifier = Modifier
-                .fillMaxSize()
-                .stretchOverscroll(),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = bottomBarInset + 96.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -126,6 +132,8 @@ fun ConnectScreen(
                     )
                 }
             }
+        }
+
         }
 
         ExtendedFloatingActionButton(

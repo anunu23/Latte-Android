@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubble
@@ -78,10 +80,10 @@ import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.ImageViewerDialog
+import com.google.samples.latte.ui.components.LattePullToRefreshBox
 import com.google.samples.latte.ui.components.UserAvatar
 import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.theme.expressivePressScale
-import com.google.samples.latte.ui.theme.stretchOverscroll
 import com.google.samples.latte.util.TimeFormatters
 
 private enum class NotificationFilter(val label: String) {
@@ -110,6 +112,9 @@ fun NotificationsScreen(
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
     onPlayAttachedTrack: (MusicTrack) -> Unit,
+    isRefreshingNotifications: Boolean = false,
+    refreshTick: Long = 0L,
+    onRefreshNotifications: () -> Unit = {},
     bottomBarInset: Dp = 0.dp
 ) {
     val context = LocalContext.current
@@ -245,11 +250,19 @@ fun NotificationsScreen(
             }
         }
 
-        // Danh sách thẻ thông báo bo tròn giống Bảng tin
+        // Danh sách thẻ thông báo bo tròn giống Bảng tin kèm kéo xuống làm mới
+        LattePullToRefreshBox(
+            isRefreshing = isRefreshingNotifications,
+            onRefresh = onRefreshNotifications,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
         if (filteredNotifications.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(bottom = bottomBarInset),
                 contentAlignment = Alignment.Center
             ) {
@@ -289,9 +302,7 @@ fun NotificationsScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .stretchOverscroll(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 14.dp,
                     end = 14.dp,
@@ -361,10 +372,12 @@ fun NotificationsScreen(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDeclineFriendRequest(item.actor)
                         },
+                        refreshTick = refreshTick,
                         modifier = Modifier.animateItem()
                     )
                 }
             }
+        }
         }
     }
 
@@ -503,6 +516,7 @@ private fun NotificationRoundedCard(
     onAvatarClick: (avatarOrigin: Rect?) -> Unit,
     onAcceptFriend: () -> Unit,
     onDeclineFriend: () -> Unit,
+    refreshTick: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val cardInteraction = remember { MutableInteractionSource() }
@@ -645,7 +659,7 @@ private fun NotificationRoundedCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = TimeFormatters.relativeTimeVi(item.createdAtEpochMs),
+                            text = remember(item.createdAtEpochMs, refreshTick) { TimeFormatters.relativeTimeVi(item.createdAtEpochMs) },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (!item.isRead) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (!item.isRead) {

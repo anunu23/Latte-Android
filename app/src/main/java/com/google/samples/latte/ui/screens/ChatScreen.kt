@@ -119,6 +119,7 @@ import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.components.GoogleEqualizerBars
 import com.google.samples.latte.ui.components.ImageViewerDialog
+import com.google.samples.latte.ui.components.LattePullToRefreshBox
 import com.google.samples.latte.ui.components.MusicSourceBadge
 import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.components.MusicTrackCover
@@ -158,6 +159,9 @@ fun ChatScreen(
     onAddSyncedDirectAudioUrl: (conv: ChatConversation, rawUrl: String) -> Unit,
     onJoinConversationSync: (ChatConversation, MusicTrack?) -> Unit,
     isCoveredByOverlay: Boolean = false,
+    isRefreshingConversations: Boolean = false,
+    refreshTick: Long = 0L,
+    onRefreshConversations: () -> Unit = {},
     bottomBarInset: Dp = 0.dp
 ) {
     val selectedConv = remember(conversations, activeConversationId) {
@@ -228,6 +232,9 @@ fun ChatScreen(
             ConversationListView(
                 conversations = conversations,
                 syncRooms = syncRooms,
+                isRefreshing = isRefreshingConversations,
+                refreshTick = refreshTick,
+                onRefresh = onRefreshConversations,
                 bottomBarInset = bottomBarInset,
                 onOpenConversation = { conv, origin ->
                     if (isListInteractive) {
@@ -307,6 +314,9 @@ fun ChatScreen(
 private fun ConversationListView(
     conversations: List<ChatConversation>,
     syncRooms: Map<String, SyncPlaybackState>,
+    isRefreshing: Boolean = false,
+    refreshTick: Long = 0L,
+    onRefresh: () -> Unit = {},
     bottomBarInset: Dp = 0.dp,
     onOpenConversation: (ChatConversation, Rect?) -> Unit
 ) {
@@ -336,10 +346,15 @@ private fun ConversationListView(
                 .padding(vertical = 8.dp)
         )
 
-        LazyColumn(
+        LattePullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
             modifier = Modifier
-                .fillMaxSize()
-                .stretchOverscroll(),
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = bottomBarInset + 20.dp)
         ) {
@@ -386,7 +401,7 @@ private fun ConversationListView(
                                     fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = TimeFormatters.relativeTimeVi(conv.lastUpdatedEpochMs),
+                                    text = remember(conv.lastUpdatedEpochMs, refreshTick) { TimeFormatters.relativeTimeVi(conv.lastUpdatedEpochMs) },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -435,6 +450,7 @@ private fun ConversationListView(
                     }
                 }
             }
+        }
         }
     }
 }
