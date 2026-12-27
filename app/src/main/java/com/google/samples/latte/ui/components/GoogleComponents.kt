@@ -108,6 +108,7 @@ import com.google.samples.latte.model.MusicTrack
 import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.ui.theme.GoogleMotion
+import com.google.samples.latte.util.SharedAudioCloudSync
 import com.google.samples.latte.util.TimeFormatters
 import java.lang.ref.WeakReference
 import kotlin.math.abs
@@ -793,6 +794,10 @@ private fun NativeExoPlayerMusicBar(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubTargetSecond by remember { mutableFloatStateOf(0f) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var loadingAudioText by remember { mutableStateOf<String?>(null) }
+    var isPreparingMedia by remember { mutableStateOf(false) }
+    val latestSyncState by rememberUpdatedState(syncState)
+    val latestOffsetMs by rememberUpdatedState(serverClockOffsetMs)
 
     val exoPlayer = remember(context) {
         val audioAttributes = AudioAttributes.Builder()
@@ -834,19 +839,45 @@ private fun NativeExoPlayerMusicBar(
     }
 
     LaunchedEffect(track.originalUrl, syncState.isPlaying, syncState.lastUpdatedEpochMs) {
-        val targetPosSec = syncState.expectedPositionNow(serverClockOffsetMs)
-        if (loadedAudioUrl != track.originalUrl) {
-            loadedAudioUrl = track.originalUrl
-            localCurrentSecond = targetPosSec
+        val currentTrackUrl = track.originalUrl
+        if (loadedAudioUrl != currentTrackUrl) {
+            loadedAudioUrl = currentTrackUrl
+            localCurrentSecond = syncState.expectedPositionNow(serverClockOffsetMs)
             totalDurationSecond = 0f
             errorText = null
-            exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(track.originalUrl)))
-            exoPlayer.prepare()
-            if (targetPosSec > 0.5f) {
-                exoPlayer.seekTo((targetPosSec * 1000f).toLong())
+            isPreparingMedia = true
+            loadingAudioText = if (SharedAudioCloudSync.isSharedAudioUri(currentTrackUrl)) {
+                "Đang tải tệp nhạc đồng bộ..."
+            } else {
+                null
             }
-            exoPlayer.playWhenReady = syncState.isPlaying
-        } else {
+            val resolvedRes = SharedAudioCloudSync.resolvePlayableUri(
+                context = context,
+                rawUrl = currentTrackUrl,
+                onProgress = { pct ->
+                    if (loadedAudioUrl == currentTrackUrl) {
+                        loadingAudioText = "Đang tải tệp nhạc ($pct%)..."
+                    }
+                }
+            )
+            if (loadedAudioUrl != currentTrackUrl) return@LaunchedEffect
+            loadingAudioText = null
+            isPreparingMedia = false
+            resolvedRes.onSuccess { playableUri ->
+                val freshSync = latestSyncState
+                val freshTargetSec = freshSync.expectedPositionNow(latestOffsetMs)
+                localCurrentSecond = freshTargetSec
+                exoPlayer.setMediaItem(MediaItem.fromUri(playableUri))
+                exoPlayer.prepare()
+                if (freshTargetSec > 0.5f) {
+                    exoPlayer.seekTo((freshTargetSec * 1000f).toLong())
+                }
+                exoPlayer.playWhenReady = freshSync.isPlaying
+            }.onFailure { err ->
+                errorText = err.message ?: "Không tải được tệp nhạc đồng bộ"
+            }
+        } else if (!isPreparingMedia) {
+            val targetPosSec = syncState.expectedPositionNow(serverClockOffsetMs)
             val currentPosSec = exoPlayer.currentPosition / 1000f
             if (!isScrubbing && abs(currentPosSec - targetPosSec) > 2.2f) {
                 exoPlayer.seekTo((targetPosSec * 1000f).toLong())
@@ -921,14 +952,14 @@ private fun NativeExoPlayerMusicBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        GoogleEqualizerBars(isPlaying = syncState.isPlaying && errorText == null)
+                        GoogleEqualizerBars(isPlaying = syncState.isPlaying && errorText == null && loadingAudioText == null)
                         val timeText = if (totalDurationSecond > 0f) {
                             "${TimeFormatters.formatDurationSeconds(displaySec)} / ${TimeFormatters.formatDurationSeconds(totalDurationSecond)}"
                         } else {
                             TimeFormatters.formatDurationSeconds(displaySec)
                         }
                         Text(
-                            text = errorText ?: "$timeText • ${track.artist}",
+                            text = errorText ?: loadingAudioText ?: "$timeText • ${track.artist}",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (errorText != null)
                                 MaterialTheme.colorScheme.error

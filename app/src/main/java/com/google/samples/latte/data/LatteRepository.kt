@@ -1321,6 +1321,7 @@ class LatteRepository(context: Context) {
             stickerLabel = child.child("stickerLabel").getValue(String::class.java).orEmpty(),
             attachedTrack = parseTrackSnapshot(child.child("attachedTrack")),
             reactions = reactions,
+            isRecalled = child.child("isRecalled").getValue(Boolean::class.java) ?: false,
             createdAtEpochMs = (child.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L
         )
     }
@@ -1635,6 +1636,33 @@ class LatteRepository(context: Context) {
         } else {
             persistDemoIfNeeded()
         }
+    }
+
+    fun deletePost(postId: String, currentUid: String): Boolean {
+        val target = _posts.value.find { it.id == postId } ?: return false
+        val isOwner = (target.sharedBy == null && target.author.uid == currentUid) ||
+            (target.sharedBy?.uid == currentUid)
+        if (!isOwner) return false
+
+        val previousList = _posts.value
+        _posts.update { current -> current.filterNot { it.id == postId } }
+
+        if (isCloudMode) {
+            try {
+                db?.getReference("posts/$postId")
+                    ?.removeValue()
+                    ?.addOnFailureListener { err ->
+                        _posts.value = previousList
+                        reportSyncError("xoá bài viết", err)
+                    }
+            } catch (e: Exception) {
+                _posts.value = previousList
+                reportSyncError("xoá bài viết", e)
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
+        return true
     }
 
     fun incrementShareCount(postId: String) {
@@ -2461,6 +2489,134 @@ class LatteRepository(context: Context) {
         } else {
             persistDemoIfNeeded()
         }
+    }
+
+    fun recallMessage(conversationId: String, messageId: String, actorUid: String): Boolean {
+        val currentList = _messagesByConv.value[conversationId].orEmpty()
+        val target = currentList.find { it.id == messageId } ?: return false
+        if (target.sender.uid != actorUid || target.isRecalled) return false
+
+        val prevMessages = currentList
+        val prevConversations = _conversations.value
+        val recalledText = "Tin nhắn đã được thu hồi"
+        val recalledMsg = target.copy(
+            type = MessageType.TEXT,
+            text = recalledText,
+            mediaUrl = "",
+            stickerEmoji = "",
+            stickerLabel = "",
+            attachedTrack = null,
+            reactions = emptyMap(),
+            isRecalled = true
+        )
+        val isLastMessage = currentList.lastOrNull()?.id == messageId
+        val targetConv = _conversations.value.find { it.id == conversationId }
+
+        _messagesByConv.update { map ->
+            val updated = map[conversationId].orEmpty().map { m ->
+                if (m.id == messageId) recalledMsg else m
+            }
+            map + (conversationId to updated)
+        }
+        if (isLastMessage) {
+            _conversations.update { list ->
+                list.map { conv ->
+                    if (conv.id == conversationId) conv.copy(lastMessagePreview = recalledText) else conv
+                }
+            }
+        }
+
+        if (isCloudMode) {
+            try {
+                val database = db ?: return true
+                val recalledMap = mapOf<String, Any?>(
+                    "id" to recalledMsg.id,
+                    "conversationId" to conversationId,
+                    "senderUid" to recalledMsg.sender.uid,
+                    "senderName" to recalledMsg.sender.displayName,
+                    "senderUsername" to recalledMsg.sender.username,
+                    "senderAvatarUrl" to publicAvatarOrBlank(recalledMsg.sender.avatarUrl),
+                    "type" to MessageType.TEXT.name,
+                    "isRecalled" to true,
+                    "text" to recalledText,
+                    "mediaUrl" to "",
+                    "stickerEmoji" to "",
+                    "stickerLabel" to "",
+                    "createdAtEpochMs" to recalledMsg.createdAtEpochMs
+                )
+                database.getReference("messages/$conversationId/$messageId")
+                    .setValue(recalledMap)
+                    .addOnFailureListener { err ->
+                        _messagesByConv.update { it + (conversationId to prevMessages) }
+                        _conversations.value = prevConversations
+                        reportSyncError("thu hồi tin nhắn", err)
+                    }
+
+                if (isLastMessage && targetConv != null) {
+                    val partnerUid = targetConv.partner.uid
+                    database.getReference("user_conversations/$actorUid/$conversationId/lastMessagePreview")
+                        .setValue(recalledText)
+                    database.getReference("user_conversations/$partnerUid/$conversationId/lastMessagePreview")
+                        .setValue(recalledText)
+                    database.getReference("conversations/$conversationId/lastMessagePreview")
+                        .setValue(recalledText)
+                }
+            } catch (e: Exception) {
+                _messagesByConv.update { it + (conversationId to prevMessages) }
+                _conversations.value = prevConversations
+                reportSyncError("thu hồi tin nhắn", e)
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
+        return true
+    }
+
+    fun deleteConversation(conversationId: String, currentUid: String): Boolean {
+        val target = _conversations.value.find { it.id == conversationId } ?: return false
+        val prevConversations = _conversations.value
+        val prevMessages = _messagesByConv.value[conversationId]
+
+        _conversations.update { list -> list.filterNot { it.id == conversationId } }
+        _messagesByConv.update { map -> map - conversationId }
+        lastMessageSnapshots.remove(conversationId)
+        confirmedConversations.remove(conversationId)
+        seededMessageConvs.remove(conversationId)
+
+        messageListeners.remove(conversationId)?.let { (ref, listener) ->
+            try {
+                ref.removeEventListener(listener)
+                ref.keepSynced(false)
+            } catch (_: Exception) {
+            }
+        }
+
+        if (_activeSyncRoomId.value == target.syncRoomId) {
+            _activeSyncRoomId.value = null
+        }
+
+        if (isCloudMode && currentUid.isNotBlank()) {
+            try {
+                db?.getReference("user_conversations/$currentUid/$conversationId")
+                    ?.removeValue()
+                    ?.addOnFailureListener { err ->
+                        _conversations.value = prevConversations
+                        if (prevMessages != null) {
+                            _messagesByConv.update { it + (conversationId to prevMessages) }
+                        }
+                        reportSyncError("xoá hội thoại", err)
+                    }
+            } catch (e: Exception) {
+                _conversations.value = prevConversations
+                if (prevMessages != null) {
+                    _messagesByConv.update { it + (conversationId to prevMessages) }
+                }
+                reportSyncError("xoá hội thoại", e)
+            }
+        } else {
+            persistDemoIfNeeded()
+        }
+        return true
     }
 
     fun markConversationRead(conversationId: String) {

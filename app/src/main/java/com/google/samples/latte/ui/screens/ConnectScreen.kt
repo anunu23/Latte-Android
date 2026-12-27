@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
@@ -93,11 +92,6 @@ import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import com.google.samples.latte.util.SearchUtils
 
-private enum class ConnectSubTab {
-    BOXES,
-    PEOPLE
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectScreen(
@@ -127,7 +121,6 @@ fun ConnectScreen(
     var showCreateBoxSheet by remember { mutableStateOf(false) }
     var openedBoxId by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
-    var activeSubTab by remember { mutableStateOf(ConnectSubTab.BOXES) }
 
     val blockedSet = blockedByUser[currentUser.uid].orEmpty()
     val friendsSet = friendshipsByUser[currentUser.uid].orEmpty()
@@ -192,38 +185,6 @@ fun ConnectScreen(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = activeSubTab == ConnectSubTab.BOXES,
-                    onClick = { activeSubTab = ConnectSubTab.BOXES },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Headphones,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = { Text("Ô nghe nhạc (${filteredBoxes.size})") }
-                )
-                FilterChip(
-                    selected = activeSubTab == ConnectSubTab.PEOPLE,
-                    onClick = { activeSubTab = ConnectSubTab.PEOPLE },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.People,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = { Text("Người dùng (${filteredUsers.size})") }
-                )
-            }
-
             LattePullToRefreshBox(
                 isRefreshing = isRefreshingBoxes,
                 onRefresh = onRefreshBoxes,
@@ -231,44 +192,6 @@ fun ConnectScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                if (activeSubTab == ConnectSubTab.PEOPLE) {
-                    if (filteredUsers.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 24.dp, vertical = 48.dp),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            Text(
-                                text = if (searchQuery.isBlank()) {
-                                    "Chưa có người dùng khác đăng ký trên hệ thống."
-                                } else {
-                                    "Không tìm thấy người dùng nào khớp \"$searchQuery\"."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = bottomBarInset + 28.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(filteredUsers, key = { it.uid }, contentType = { "connect_user" }) { user ->
-                                ConnectUserCard(
-                                    user = user,
-                                    friendshipStatus = statusOf(user.uid),
-                                    onOpenProfile = { origin -> onOpenUserProfile(user, origin) },
-                                    onSendFriendRequest = { onSendFriendRequest(user) },
-                                    onCancelFriendRequest = { onCancelFriendRequest(user) },
-                                    onAcceptFriendRequest = { onAcceptFriendRequest(user) },
-                                    onMessageClick = { onStartDirectChatWithStranger(user) }
-                                )
-                            }
-                        }
-                    }
-                } else {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
                         modifier = Modifier.fillMaxSize(),
@@ -326,6 +249,8 @@ fun ConnectScreen(
                                     Text(
                                         text = if (searchQuery.isBlank()) {
                                             "Chưa có ô nghe nhạc nào đang mở. Bấm \"Tạo ô nghe nhạc\" để rủ mọi người nghe chung!"
+                                        } else if (filteredUsers.isEmpty()) {
+                                            "Không tìm thấy người dùng hay ô nghe nhạc khớp \"$searchQuery\"."
                                         } else {
                                             "Không có ô nghe nhạc nào khớp \"$searchQuery\"."
                                         },
@@ -354,20 +279,17 @@ fun ConnectScreen(
                             }
                         }
                     }
-                }
             }
         }
 
-        if (activeSubTab == ConnectSubTab.BOXES) {
-            ExtendedFloatingActionButton(
-                onClick = { showCreateBoxSheet = true },
-                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                text = { Text("Tạo ô nghe nhạc") },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = bottomBarInset + 18.dp)
-            )
-        }
+        ExtendedFloatingActionButton(
+            onClick = { showCreateBoxSheet = true },
+            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+            text = { Text("Tạo ô nghe nhạc") },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = bottomBarInset + 18.dp)
+        )
     }
 
     if (showCreateBoxSheet) {

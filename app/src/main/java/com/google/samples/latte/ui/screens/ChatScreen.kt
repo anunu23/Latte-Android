@@ -59,6 +59,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -69,6 +70,8 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AssistChip
@@ -78,13 +81,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Rect
 import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
+import com.google.samples.latte.ui.components.ExpressiveZoomAlertDialog
 import com.google.samples.latte.ui.components.ExpressiveZoomDialog
 import com.google.samples.latte.ui.components.ZoomVideoPlayerDialog
 import com.google.samples.latte.ui.theme.captureBounds
@@ -106,6 +113,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,6 +164,8 @@ fun ChatScreen(
         track: MusicTrack?
     ) -> Unit,
     onToggleReaction: (convId: String, msgId: String, emoji: String) -> Unit,
+    onRecallMessage: (convId: String, msgId: String) -> Unit = { _, _ -> },
+    onDeleteConversation: (ChatConversation) -> Unit = {},
     onAddSyncedYoutubeTrack: (conv: ChatConversation, rawUrl: String, playNow: Boolean) -> Unit,
     onAddSyncedAudioFileUri: (conv: ChatConversation, uri: Uri) -> Unit,
     onAddSyncedDirectAudioUrl: (conv: ChatConversation, rawUrl: String) -> Unit,
@@ -239,6 +249,7 @@ fun ChatScreen(
                 refreshTick = refreshTick,
                 onRefresh = onRefreshConversations,
                 bottomBarInset = bottomBarInset,
+                onDeleteConversation = onDeleteConversation,
                 onOpenConversation = { conv, origin ->
                     if (isListInteractive) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -295,6 +306,9 @@ fun ChatScreen(
                     onToggleReaction = { msgId, emoji ->
                         onToggleReaction(latestDisplayConv.id, msgId, emoji)
                     },
+                    onRecallMessage = { msgId ->
+                        onRecallMessage(latestDisplayConv.id, msgId)
+                    },
                     onAddYoutubeMusic = { url, playNow ->
                         onAddSyncedYoutubeTrack(latestDisplayConv, url, playNow)
                     },
@@ -313,6 +327,7 @@ fun ChatScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationListView(
     conversations: List<ChatConversation>,
@@ -322,9 +337,12 @@ private fun ConversationListView(
     refreshTick: Long = 0L,
     onRefresh: () -> Unit = {},
     bottomBarInset: Dp = 0.dp,
+    onDeleteConversation: (ChatConversation) -> Unit = {},
     onOpenConversation: (ChatConversation, Rect?) -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     var query by remember { mutableStateOf("") }
+    var deleteTargetConv by remember { mutableStateOf<ChatConversation?>(null) }
     val filtered = remember(conversations, messagesByConv, query) {
         if (query.isBlank()) {
             conversations.map { it to null as String? }
@@ -367,7 +385,7 @@ private fun ConversationListView(
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    androidx.compose.material3.IconButton(onClick = { query = "" }) {
+                    IconButton(onClick = { query = "" }) {
                         Icon(Icons.Rounded.Close, contentDescription = "Xoá từ khoá")
                     }
                 }
@@ -417,13 +435,22 @@ private fun ConversationListView(
                 val activeRoom = syncRooms[conv.syncRoomId]
                 val cardInteraction = remember { MutableInteractionSource() }
                 val cardBounds = rememberBoundsHolder()
+                var showConvMenu by remember(conv.id) { mutableStateOf(false) }
                 Card(
-                    interactionSource = cardInteraction,
                     modifier = Modifier
                         .animateItem()
                         .captureBounds(cardBounds)
-                        .expressivePressScale(cardInteraction, pressedScale = 0.972f),
-                    onClick = { onOpenConversation(conv, cardBounds.rect) },
+                        .expressivePressScale(cardInteraction, pressedScale = 0.972f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .combinedClickable(
+                            interactionSource = cardInteraction,
+                            indication = androidx.compose.foundation.LocalIndication.current,
+                            onClick = { onOpenConversation(conv, cardBounds.rect) },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                deleteTargetConv = conv
+                            }
+                        ),
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = if (conv.unreadCount > 0)
@@ -435,7 +462,7 @@ private fun ConversationListView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         UserAvatar(user = conv.partner, size = 52.dp, showOnlineBadge = true)
@@ -490,11 +517,43 @@ private fun ConversationListView(
                         }
 
                         if (conv.unreadCount > 0) {
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Badge(containerColor = MaterialTheme.colorScheme.primary) {
                                 Text(
                                     text = conv.unreadCount.toString(),
                                     modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showConvMenu = true },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Tuỳ chọn hội thoại",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showConvMenu,
+                                onDismissRequest = { showConvMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Xoá hội thoại", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showConvMenu = false
+                                        deleteTargetConv = conv
+                                    }
                                 )
                             }
                         }
@@ -504,6 +563,17 @@ private fun ConversationListView(
         }
         }
         }
+    }
+
+    deleteTargetConv?.let { target ->
+        ExpressiveZoomAlertDialog(
+            title = "Xoá hội thoại với ${target.partner.displayName}?",
+            text = "Cuộc trò chuyện sẽ bị xoá khỏi danh sách tin nhắn của bạn. Bạn vẫn có thể bắt đầu nhắn tin lại sau này.",
+            confirmText = "Xoá",
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = { onDeleteConversation(target) },
+            onDismiss = { deleteTargetConv = null }
+        )
     }
 }
 
@@ -527,6 +597,7 @@ private fun ChatRoomView(
         track: MusicTrack?
     ) -> Unit,
     onToggleReaction: (msgId: String, emoji: String) -> Unit,
+    onRecallMessage: (msgId: String) -> Unit = {},
     onAddYoutubeMusic: (url: String, playNow: Boolean) -> Unit,
     onAddAudioFileUri: (uri: Uri) -> Unit,
     onAddDirectAudioUrl: (url: String) -> Unit,
@@ -540,6 +611,7 @@ private fun ChatRoomView(
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
     var reactionTargetMsgId by remember { mutableStateOf<String?>(null) }
+    var recallConfirmMsgId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openMusicSheetExternalTrigger) {
         if (openMusicSheetExternalTrigger) {
@@ -638,7 +710,14 @@ private fun ChatRoomView(
                     ChatMessageBubble(
                     message = msg,
                     isMe = isMe,
-                    onLongPress = { reactionTargetMsgId = msg.id },
+                    onLongPress = {
+                        if (!msg.isRecalled) {
+                            reactionTargetMsgId = msg.id
+                        }
+                    },
+                    onPlayTrack = { clickedTrack ->
+                        onConnectSyncBar(clickedTrack)
+                    },
                     onOpenImage = { clickedMsg, origin ->
                         val mediaMessages = messages.filter {
                             (it.type == MessageType.IMAGE || it.type == MessageType.GIF) && it.mediaUrl.isNotBlank()
@@ -710,7 +789,7 @@ private fun ChatRoomView(
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        placeholder = { Text("Nhắn tin (chạm giữ tin nhắn để thả cảm xúc)...") },
+                        placeholder = { Text("Nhắn tin (giữ tin nhắn để thả cảm xúc / thu hồi)...") },
                         shape = RoundedCornerShape(26.dp),
                         maxLines = 4,
                         modifier = Modifier.weight(1f)
@@ -732,47 +811,96 @@ private fun ChatRoomView(
     }
 
     reactionTargetMsgId?.let { targetId ->
+        val targetMsg = messages.find { it.id == targetId }
+        val canRecall = targetMsg != null && targetMsg.sender.uid == currentUser.uid && !targetMsg.isRecalled
         ExpressiveZoomDialog(
             onDismissRequest = { reactionTargetMsgId = null },
             dimAlpha = 0.28f,
             maxWidthDp = 360
         ) { dismiss ->
             Surface(
-                shape = RoundedCornerShape(50),
+                shape = RoundedCornerShape(if (canRecall) 26.dp else 50.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
                 shadowElevation = 10.dp
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf("❤️", "😂", "😮", "🥹", "🔥", "🎧").forEach { emoji ->
-                        val emojiInteraction = remember { MutableInteractionSource() }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("❤️", "😂", "😮", "🥹", "🔥", "🎧").forEach { emoji ->
+                            val emojiInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleReaction(targetId, emoji)
+                                    dismiss()
+                                },
+                                interactionSource = emojiInteraction,
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .expressivePressScale(emojiInteraction, pressedScale = 0.84f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(text = emoji, fontSize = 22.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (canRecall) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                         Surface(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleReaction(targetId, emoji)
+                                recallConfirmMsgId = targetId
                                 dismiss()
                             },
-                            interactionSource = emojiInteraction,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .size(44.dp)
-                                .expressivePressScale(emojiInteraction, pressedScale = 0.84f)
+                            color = Color.Transparent,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(text = emoji, fontSize = 22.sp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Thu hồi tin nhắn",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    recallConfirmMsgId?.let { targetId ->
+        ExpressiveZoomAlertDialog(
+            title = "Thu hồi tin nhắn?",
+            text = "Tin nhắn này sẽ bị thu hồi đối với cả hai người trong cuộc trò chuyện.",
+            confirmText = "Thu hồi",
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = { onRecallMessage(targetId) },
+            onDismiss = { recallConfirmMsgId = null }
+        )
     }
 
     if (showStickerSheet) {
@@ -1197,7 +1325,7 @@ private fun ChatRoomView(
                                 }
 
                                 Text(
-                                    text = "Lưu ý: tệp chọn từ bộ nhớ máy sẽ phát trực tiếp trên thiết bị của bạn; để người bên kia nghe cùng tệp nội bộ, sau này cần bật Firebase Storage tải tệp lên đám mây.",
+                                    text = "Hỗ trợ tệp MP3/AAC/M4A/OPUS/OGG tối đa 12 MB. Tệp được tải lên đồng bộ qua Firebase Realtime Database để cả hai người cùng nghe.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1231,7 +1359,8 @@ private fun ChatMessageBubble(
     isMe: Boolean,
     onLongPress: () -> Unit,
     onOpenImage: (ChatMessage, Rect?) -> Unit,
-    onOpenVideo: (String) -> Unit
+    onOpenVideo: (String) -> Unit,
+    onPlayTrack: (MusicTrack) -> Unit = {}
 ) {
     val bubbleShape = if (isMe) {
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
@@ -1243,6 +1372,22 @@ private fun ChatMessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
     ) {
+        if (message.isRecalled) {
+            Surface(
+                shape = bubbleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                modifier = Modifier.widthIn(max = 285.dp)
+            ) {
+                Text(
+                    text = if (isMe) "Bạn đã thu hồi một tin nhắn" else "${message.sender.displayName} đã thu hồi một tin nhắn",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
+            return@Column
+        }
         when (message.type) {
             MessageType.STICKER -> {
                 Surface(
@@ -1341,7 +1486,10 @@ private fun ChatMessageBubble(
                     modifier = Modifier
                         .widthIn(max = 300.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .combinedClickable(onClick = {}, onLongClick = onLongPress)
+                        .combinedClickable(
+                            onClick = { track?.let { onPlayTrack(it) } },
+                            onLongClick = onLongPress
+                        )
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),

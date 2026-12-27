@@ -152,6 +152,7 @@ data class ChatMessage(
     val stickerLabel: String = "",
     val attachedTrack: MusicTrack? = null,
     val reactions: Map<String, String> = emptyMap(),
+    val isRecalled: Boolean = false,
     val createdAtEpochMs: Long = System.currentTimeMillis()
 )
 

@@ -20,6 +20,7 @@ import com.google.samples.latte.util.AudioFileResolver
 import com.google.samples.latte.util.DisplayRefreshRateManager
 import com.google.samples.latte.util.ImageUploadEncoder
 import com.google.samples.latte.util.SearchUtils
+import com.google.samples.latte.util.SharedAudioCloudSync
 import com.google.samples.latte.util.YouTubeLinkParser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -506,6 +507,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.addComment(postId, user, text, parentCommentId, replyToName)
     }
 
+    fun deletePost(postId: String) {
+        val user = currentUser.value ?: return
+        if (repository.deletePost(postId, user.uid)) {
+            _snackbarMessage.value = "Đã xoá bài viết"
+        }
+    }
+
+    fun deleteConversation(conversation: ChatConversation) {
+        val user = currentUser.value ?: return
+        if (repository.deleteConversation(conversation.id, user.uid)) {
+            _snackbarMessage.value = "Đã xoá cuộc trò chuyện với ${conversation.partner.displayName}"
+        }
+    }
+
+    fun recallMessage(conversationId: String, messageId: String) {
+        val user = currentUser.value ?: return
+        if (repository.recallMessage(conversationId, messageId, user.uid)) {
+            _snackbarMessage.value = "Đã thu hồi tin nhắn"
+        }
+    }
+
     fun sharePostToProfile(post: FeedPost, caption: String) {
         val user = currentUser.value ?: return
         repository.sharePostToProfile(post, user, caption)
@@ -617,18 +639,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val user = currentUser.value ?: return
         viewModelScope.launch {
             _isResolvingLink.value = true
-            val res = AudioFileResolver.resolveFromUri(
+            val resolvedRes = AudioFileResolver.resolveFromUri(
                 context = context,
                 uri = uri,
                 addedByUid = user.uid,
                 addedByName = user.displayName
             )
+            val rawTrack = resolvedRes.getOrElse { err ->
+                _isResolvingLink.value = false
+                _snackbarMessage.value = err.message ?: "Không thể đọc tệp âm thanh"
+                return@launch
+            }
+
+            if (repository.isCloudMode) {
+                _snackbarMessage.value = "Đang tải tệp nhạc (${rawTrack.audioFormat}) lên đồng bộ..."
+            }
+            val uploadRes = SharedAudioCloudSync.prepareAndUploadAudio(
+                context = context,
+                track = rawTrack,
+                uploaderUid = user.uid,
+                uploadToCloud = repository.isCloudMode
+            )
             _isResolvingLink.value = false
-            res.onSuccess { track ->
+
+            uploadRes.onSuccess { syncedTrack ->
                 repository.playTrackInSyncRoom(
                     roomId = conversation.syncRoomId,
                     roomLabel = "Nghe chung • ${conversation.partner.displayName}",
-                    track = track,
+                    track = syncedTrack,
                     actor = user,
                     playImmediately = true,
                     roomType = "CHAT_SHARED"
@@ -637,12 +675,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     conversationId = conversation.id,
                     sender = user,
                     type = MessageType.MUSIC_SYNC,
-                    text = "Đã phát file âm thanh (${track.audioFormat})",
-                    attachedTrack = track
+                    text = "Đã phát file âm thanh (${syncedTrack.audioFormat})",
+                    attachedTrack = syncedTrack
                 )
-                _snackbarMessage.value = "Đang phát Native (${track.audioFormat}): ${track.title}"
+                _snackbarMessage.value = if (repository.isCloudMode) {
+                    "Đã tải lên & đồng bộ (${syncedTrack.audioFormat}): ${syncedTrack.title}"
+                } else {
+                    "Đang phát (${syncedTrack.audioFormat}): ${syncedTrack.title}"
+                }
             }.onFailure { err ->
-                _snackbarMessage.value = err.message ?: "Không thể đọc tệp âm thanh"
+                _snackbarMessage.value = err.message ?: "Không thể tải tệp âm thanh lên đồng bộ"
             }
         }
     }

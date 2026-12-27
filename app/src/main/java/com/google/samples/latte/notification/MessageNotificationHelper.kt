@@ -80,7 +80,7 @@ object MessageNotificationHelper {
         }
     }
 
-    fun formatMessagePreview(message: ChatMessage): String = when (message.type) {
+    fun formatMessagePreview(message: ChatMessage): String = if (message.isRecalled) "Tin nhắn đã được thu hồi" else when (message.type) {
         MessageType.TEXT -> message.text
         MessageType.IMAGE -> if (message.text.isNotBlank()) "📷 ${message.text}" else "📷 Đã gửi một hình ảnh"
         MessageType.VIDEO -> "🎬 Đã gửi một video"

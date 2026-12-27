@@ -44,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Rect
 import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
+import com.google.samples.latte.ui.components.ExpressiveZoomAlertDialog
 import com.google.samples.latte.ui.theme.captureBounds
 import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.material3.Surface
@@ -107,6 +108,7 @@ fun NotificationsScreen(
     onDeclineFriendRequest: (UserProfile) -> Unit,
     onOpenUserProfile: (UserProfile, Rect?) -> Unit,
     onToggleLike: (String) -> Unit,
+    onDeletePost: (String) -> Unit = {},
     onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
     onShareToProfile: (post: FeedPost, caption: String) -> Unit,
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
@@ -124,6 +126,7 @@ fun NotificationsScreen(
     var previewPostId by remember { mutableStateOf<String?>(null) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
+    var deleteTargetPost by remember { mutableStateOf<FeedPost?>(null) }
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
 
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
@@ -425,6 +428,11 @@ fun NotificationsScreen(
                 FeedPostCard(
                     post = targetPreviewPost,
                     isLiked = currentUser.uid in targetPreviewPost.likedByUids,
+                    currentUserUid = currentUser.uid,
+                    onDeleteClick = {
+                        previewPostId = null
+                        deleteTargetPost = targetPreviewPost
+                    },
                     activeTrackVideoId = activeTrackVideoId,
                     isActiveTrackPlaying = isActiveTrackPlaying,
                     onLikeClick = { onToggleLike(targetPreviewPost.id) },
@@ -453,6 +461,22 @@ fun NotificationsScreen(
                 )
             }
         }
+    }
+
+    deleteTargetPost?.let { target ->
+        val isSharedCopy = target.sharedBy != null
+        ExpressiveZoomAlertDialog(
+            title = if (isSharedCopy) "Xoá bài chia sẻ?" else "Xoá bài viết?",
+            text = if (isSharedCopy) {
+                "Bài chia sẻ này sẽ bị xoá khỏi bảng tin và trang cá nhân của bạn."
+            } else {
+                "Bài viết sẽ bị xoá vĩnh viễn đối với mọi người dùng trên Latte."
+            },
+            confirmText = "Xoá",
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = { onDeletePost(target.id) },
+            onDismiss = { deleteTargetPost = null }
+        )
     }
 
     // Trình xem ảnh khi bấm vào thông báo thích ảnh

@@ -148,6 +148,7 @@ fun ProfileScreen(
     ) -> Unit,
     onCheckUsernameAvailability: suspend (String) -> Result<Boolean> = { Result.success(true) },
     onToggleLike: (String) -> Unit,
+    onDeletePost: (String) -> Unit = {},
     onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
     onShareToProfile: (post: FeedPost, caption: String) -> Unit,
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
@@ -167,6 +168,7 @@ fun ProfileScreen(
     var showCancelRequestDialog by remember(profileUser.uid) { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
+    var deleteTargetPost by remember { mutableStateOf<FeedPost?>(null) }
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
 
     val coverPicker = rememberLauncherForActivityResult(
@@ -1044,6 +1046,8 @@ fun ProfileScreen(
                         FeedPostCard(
                             post = post,
                             isLiked = currentUser.uid in post.likedByUids,
+                            currentUserUid = currentUser.uid,
+                            onDeleteClick = { deleteTargetPost = post },
                             activeTrackVideoId = activeTrackVideoId,
                             isActiveTrackPlaying = isActiveTrackPlaying,
                             onLikeClick = { onToggleLike(post.id) },
@@ -1271,6 +1275,22 @@ fun ProfileScreen(
             confirmColor = MaterialTheme.colorScheme.error,
             onConfirm = { onCancelFriendRequest(profileUser) },
             onDismiss = { showCancelRequestDialog = false }
+        )
+    }
+
+    deleteTargetPost?.let { target ->
+        val isSharedCopy = target.sharedBy != null
+        ExpressiveZoomAlertDialog(
+            title = if (isSharedCopy) "Xoá bài chia sẻ?" else "Xoá bài viết?",
+            text = if (isSharedCopy) {
+                "Bài chia sẻ này sẽ bị xoá khỏi bảng tin và trang cá nhân của bạn."
+            } else {
+                "Bài viết sẽ bị xoá vĩnh viễn đối với mọi người dùng trên Latte."
+            },
+            confirmText = "Xoá",
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = { onDeletePost(target.id) },
+            onDismiss = { deleteTargetPost = null }
         )
     }
 

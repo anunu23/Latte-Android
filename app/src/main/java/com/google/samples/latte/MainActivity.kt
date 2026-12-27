@@ -839,6 +839,7 @@ fun LatteAppRoot(
                                 isResolvingLink = isResolvingLink,
                                 onCreatePost = { text, imgs, yt -> vm.publishPost(text, imgs, yt) },
                                 onToggleLike = { postId -> vm.toggleLike(postId) },
+                                onDeletePost = { postId -> vm.deletePost(postId) },
                                 onAddComment = { postId, text, parentId, replyTo -> vm.commentOnPost(postId, text, parentId, replyTo) },
                                 onShareToProfile = { post, caption ->
                                     vm.sharePostToProfile(post, caption)
@@ -889,6 +890,14 @@ fun LatteAppRoot(
                                 },
                                 onToggleReaction = { convId, msgId, emoji ->
                                     vm.repository.toggleMessageReaction(convId, msgId, loggedInUser.uid, emoji)
+                                },
+                                onRecallMessage = { convId, msgId ->
+                                    vm.recallMessage(convId, msgId)
+                                },
+                                onDeleteConversation = { conv ->
+                                    MessageNotificationHelper.cancelForConversation(context, conv.id)
+                                    if (activeChatConvId == conv.id) activeChatConvId = null
+                                    vm.deleteConversation(conv)
                                 },
                                 onAddSyncedYoutubeTrack = { conv, rawUrl, playNow ->
                                     vm.addYoutubeTrackToChatSync(conv, rawUrl, playNow)
@@ -1065,6 +1074,7 @@ fun LatteAppRoot(
                                 },
                                 onOpenUserProfile = { user, origin -> openProfile(user, origin) },
                                 onToggleLike = { postId -> vm.toggleLike(postId) },
+                                onDeletePost = { postId -> vm.deletePost(postId) },
                                 onAddComment = { postId, text, parentId, replyTo ->
                                     vm.commentOnPost(postId, text, parentId, replyTo)
                                 },
@@ -1303,6 +1313,7 @@ fun LatteAppRoot(
                         },
                         onCheckUsernameAvailability = { vm.checkUsernameAvailability(it) },
                         onToggleLike = { postId -> vm.toggleLike(postId) },
+                        onDeletePost = { postId -> vm.deletePost(postId) },
                         onAddComment = { postId, text, parentId, replyTo ->
                             vm.commentOnPost(postId, text, parentId, replyTo)
                         },

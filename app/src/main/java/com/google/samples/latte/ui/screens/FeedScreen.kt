@@ -55,6 +55,8 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
@@ -67,6 +69,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -77,6 +81,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Rect
 import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
+import com.google.samples.latte.ui.components.ExpressiveZoomAlertDialog
 import com.google.samples.latte.ui.theme.captureBounds
 import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.material3.OutlinedTextField
@@ -129,6 +134,7 @@ fun FeedScreen(
     isResolvingLink: Boolean,
     onCreatePost: (text: String, images: List<String>, youtubeUrl: String) -> Unit,
     onToggleLike: (String) -> Unit,
+    onDeletePost: (String) -> Unit = {},
     onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
     onShareToProfile: (post: FeedPost, caption: String) -> Unit = { _, _ -> },
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
@@ -149,6 +155,7 @@ fun FeedScreen(
     var showComposerSheet by remember { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
+    var deleteTargetPost by remember { mutableStateOf<FeedPost?>(null) }
     var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -249,6 +256,8 @@ fun FeedScreen(
                     FeedPostCard(
                         post = post,
                         isLiked = currentUser.uid in post.likedByUids,
+                        currentUserUid = currentUser.uid,
+                        onDeleteClick = { deleteTargetPost = post },
                         activeTrackVideoId = activeTrackVideoId,
                         isActiveTrackPlaying = isActiveTrackPlaying,
                         onLikeClick = { onToggleLike(post.id) },
@@ -374,6 +383,22 @@ fun FeedScreen(
             }
         )
     }
+
+    deleteTargetPost?.let { target ->
+        val isSharedCopy = target.sharedBy != null
+        ExpressiveZoomAlertDialog(
+            title = if (isSharedCopy) "Xoá bài chia sẻ?" else "Xoá bài viết?",
+            text = if (isSharedCopy) {
+                "Bài chia sẻ này sẽ bị xoá khỏi bảng tin và trang cá nhân của bạn."
+            } else {
+                "Bài viết sẽ bị xoá vĩnh viễn đối với mọi người dùng trên Latte."
+            },
+            confirmText = "Xoá",
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = { onDeletePost(target.id) },
+            onDismiss = { deleteTargetPost = null }
+        )
+    }
 }
 
 @Composable
@@ -388,10 +413,17 @@ internal fun FeedPostCard(
     onPlayTrack: (MusicTrack) -> Unit,
     onOpenUserProfile: (UserProfile, Rect?) -> Unit = { _, _ -> },
     onOpenImage: (urls: List<String>, index: Int, authorName: String, timeLabel: String, origin: Rect?) -> Unit,
+    currentUserUid: String = "",
+    onDeleteClick: (() -> Unit)? = null,
     refreshTick: Long = 0L
 ) {
     val motion = LocalMotionProfile.current
     val haptics = LocalHapticFeedback.current
+    var showPostMenu by remember(post.id) { mutableStateOf(false) }
+    val canDeletePost = onDeleteClick != null && currentUserUid.isNotBlank() && (
+        (post.sharedBy == null && post.author.uid == currentUserUid) ||
+            (post.sharedBy?.uid == currentUserUid)
+        )
     val heartScale by animateFloatAsState(
         targetValue = if (isLiked) 1.18f else 1.0f,
         animationSpec = motion.iconScaleSpring(),
@@ -450,8 +482,43 @@ internal fun FeedPostCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (canDeletePost && post.sharedBy != null) {
+                        Box {
+                            IconButton(
+                                onClick = { showPostMenu = true },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Tuỳ chọn bài viết",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showPostMenu,
+                                onDismissRequest = { showPostMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Xoá bài chia sẻ", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showPostMenu = false
+                                        onDeleteClick?.invoke()
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
                 if (post.shareCaption.isNotBlank()) {
                     Text(
@@ -594,6 +661,41 @@ internal fun FeedPostCard(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                if (canDeletePost && post.sharedBy == null) {
+                    Box {
+                        IconButton(
+                            onClick = { showPostMenu = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Tuỳ chọn bài viết",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showPostMenu,
+                            onDismissRequest = { showPostMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Xoá bài viết", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showPostMenu = false
+                                    onDeleteClick?.invoke()
+                                }
+                            )
                         }
                     }
                 }
