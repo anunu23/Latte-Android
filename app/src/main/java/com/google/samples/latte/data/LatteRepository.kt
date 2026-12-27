@@ -2882,8 +2882,8 @@ class LatteRepository(context: Context) {
         syncRoomId: String,
         preview: String,
         now: Long,
-        onReady: () -> Unit = {},
-        onFailed: () -> Unit = {}
+        onFailed: () -> Unit = {},
+        onReady: () -> Unit = {}
     ) {
         val database = db ?: return
         if (!isCloudMode) {
