@@ -1,12 +1,12 @@
 package com.google.samples.latte.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import com.google.samples.latte.ui.theme.LocalMotionProfile
 import com.google.samples.latte.ui.theme.expressiveItemEntrance
 import com.google.samples.latte.ui.theme.stretchOverscroll
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -71,6 +71,7 @@ fun AuthScreen(
     onDemoGmailSignIn: (String, String) -> Unit
 ) {
     val context = LocalContext.current
+    val motion = LocalMotionProfile.current
     var showDemoForm by remember { mutableStateOf(false) }
     var demoName by remember { mutableStateOf("Minh Nguyễn") }
     var demoEmail by remember { mutableStateOf("minh.nguyen@gmail.com") }
@@ -199,11 +200,13 @@ fun AuthScreen(
                 visible = showDemoForm,
                 enter = expandVertically(
                     animationSpec = spring(
-                        dampingRatio = 0.78f,
-                        stiffness = Spring.StiffnessMediumLow
+                        dampingRatio = motion.popupEnterDamping,
+                        stiffness = motion.popupEnterStiffness
                     )
-                ) + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                ) + fadeIn(tween(motion.fadeInMs + 40)),
+                exit = shrinkVertically(
+                    animationSpec = tween(motion.fadeOutMs + 80)
+                ) + fadeOut(tween(motion.fadeOutMs + 40))
             ) {
                 Card(
                     modifier = Modifier

@@ -41,7 +41,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.geometry.Rect
+import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
+import com.google.samples.latte.ui.theme.captureBounds
+import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -101,7 +104,7 @@ fun NotificationsScreen(
     onMarkAllRead: () -> Unit,
     onAcceptFriendRequest: (UserProfile) -> Unit,
     onDeclineFriendRequest: (UserProfile) -> Unit,
-    onOpenUserProfile: (UserProfile) -> Unit,
+    onOpenUserProfile: (UserProfile, Rect?) -> Unit,
     onToggleLike: (String) -> Unit,
     onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
     onShareToProfile: (post: FeedPost, caption: String) -> Unit,
@@ -117,7 +120,7 @@ fun NotificationsScreen(
     var previewPostId by remember { mutableStateOf<String?>(null) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
-    var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
+    var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
 
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
     val pendingRequestCount = remember(notifications) {
@@ -304,32 +307,36 @@ fun NotificationsScreen(
                 ) { item ->
                     NotificationRoundedCard(
                         item = item,
-                        onCardClick = {
+                        onCardClick = { avatarOrigin, thumbOrigin ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (!item.isRead) onMarkRead(item.id)
                             when (item.type) {
                                 NotificationType.FRIEND_REQUEST,
-                                NotificationType.FRIEND_ACCEPTED -> onOpenUserProfile(item.actor)
+                                NotificationType.FRIEND_ACCEPTED -> onOpenUserProfile(item.actor, avatarOrigin)
                                 NotificationType.PHOTO_LIKE -> {
                                     if (item.previewImageUrl.isNotBlank()) {
-                                        activeImageViewer = listOf(
-                                            ViewerImageItem(
-                                                url = item.previewImageUrl,
-                                                senderName = item.actor.displayName,
-                                                subtitle = "Đã thích ảnh • ${TimeFormatters.relativeTimeVi(item.createdAtEpochMs)}"
-                                            )
-                                        ) to 0
+                                        activeImageViewer = Triple(
+                                            listOf(
+                                                ViewerImageItem(
+                                                    url = item.previewImageUrl,
+                                                    senderName = item.actor.displayName,
+                                                    subtitle = "Đã thích ảnh • ${TimeFormatters.relativeTimeVi(item.createdAtEpochMs)}"
+                                                )
+                                            ),
+                                            0,
+                                            thumbOrigin
+                                        )
                                     } else if (item.targetPostId != null && allPosts.any { it.id == item.targetPostId }) {
                                         previewPostId = item.targetPostId
                                     } else {
-                                        onOpenUserProfile(item.actor)
+                                        onOpenUserProfile(item.actor, avatarOrigin)
                                     }
                                 }
                                 NotificationType.COMMENT -> {
                                     if (item.targetPostId != null && allPosts.any { it.id == item.targetPostId }) {
                                         activeCommentPostId = item.targetPostId
                                     } else {
-                                        onOpenUserProfile(item.actor)
+                                        onOpenUserProfile(item.actor, avatarOrigin)
                                     }
                                 }
                                 NotificationType.POST_LIKE,
@@ -337,14 +344,14 @@ fun NotificationsScreen(
                                     if (item.targetPostId != null && allPosts.any { it.id == item.targetPostId }) {
                                         previewPostId = item.targetPostId
                                     } else {
-                                        onOpenUserProfile(item.actor)
+                                        onOpenUserProfile(item.actor, avatarOrigin)
                                     }
                                 }
                             }
                         },
-                        onAvatarClick = {
+                        onAvatarClick = { avatarOrigin ->
                             if (!item.isRead) onMarkRead(item.id)
-                            onOpenUserProfile(item.actor)
+                            onOpenUserProfile(item.actor, avatarOrigin)
                         },
                         onAcceptFriend = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -365,11 +372,10 @@ fun NotificationsScreen(
     val targetPreviewPost = allPosts.find { it.id == previewPostId }
     if (targetPreviewPost != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        ExpressiveModalBottomSheet(
             onDismissRequest = { previewPostId = null },
-            sheetState = sheetState,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        ) {
+            sheetState = sheetState
+        ) { dismissSheet ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -389,7 +395,7 @@ fun NotificationsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     IconButton(
-                        onClick = { previewPostId = null },
+                        onClick = dismissSheet,
                         modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
@@ -418,14 +424,18 @@ fun NotificationsScreen(
                         activeSharePost = targetPreviewPost
                     },
                     onPlayTrack = onPlayAttachedTrack,
-                    onOpenUserProfile = { user ->
+                    onOpenUserProfile = { user, _ ->
                         previewPostId = null
-                        onOpenUserProfile(user)
+                        onOpenUserProfile(user, null)
                     },
-                    onOpenImage = { urls, index, authorName, timeLabel ->
-                        activeImageViewer = urls.map { url ->
-                            ViewerImageItem(url = url, senderName = authorName, subtitle = timeLabel)
-                        } to index
+                    onOpenImage = { urls, index, authorName, timeLabel, origin ->
+                        activeImageViewer = Triple(
+                            urls.map { url ->
+                                ViewerImageItem(url = url, senderName = authorName, subtitle = timeLabel)
+                            },
+                            index,
+                            origin
+                        )
                     }
                 )
             }
@@ -433,10 +443,11 @@ fun NotificationsScreen(
     }
 
     // Trình xem ảnh khi bấm vào thông báo thích ảnh
-    activeImageViewer?.let { (items, startIndex) ->
+    activeImageViewer?.let { (items, startIndex, origin) ->
         ImageViewerDialog(
             items = items,
             initialIndex = startIndex,
+            originBounds = origin,
             onDismiss = { activeImageViewer = null }
         )
     }
@@ -488,13 +499,15 @@ fun NotificationsScreen(
 @Composable
 private fun NotificationRoundedCard(
     item: AppNotification,
-    onCardClick: () -> Unit,
-    onAvatarClick: () -> Unit,
+    onCardClick: (avatarOrigin: Rect?, thumbOrigin: Rect?) -> Unit,
+    onAvatarClick: (avatarOrigin: Rect?) -> Unit,
     onAcceptFriend: () -> Unit,
     onDeclineFriend: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cardInteraction = remember { MutableInteractionSource() }
+    val avatarBounds = rememberBoundsHolder()
+    val thumbBounds = rememberBoundsHolder()
     val cardBg = if (!item.isRead) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -539,7 +552,7 @@ private fun NotificationRoundedCard(
 
     Card(
         interactionSource = cardInteraction,
-        onClick = onCardClick,
+        onClick = { onCardClick(avatarBounds.rect, thumbBounds.rect) },
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg),
         modifier = modifier
@@ -559,8 +572,9 @@ private fun NotificationRoundedCard(
                 Box(
                     modifier = Modifier
                         .size(50.dp)
+                        .captureBounds(avatarBounds)
                         .clip(CircleShape)
-                        .clickable(onClick = onAvatarClick)
+                        .clickable { onAvatarClick(avatarBounds.rect) }
                 ) {
                     UserAvatar(
                         user = item.actor,
@@ -663,6 +677,7 @@ private fun NotificationRoundedCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(48.dp)
+                            .captureBounds(thumbBounds)
                             .clip(RoundedCornerShape(12.dp))
                     )
                 }

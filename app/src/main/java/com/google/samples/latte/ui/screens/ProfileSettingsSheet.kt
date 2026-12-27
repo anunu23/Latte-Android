@@ -29,7 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,10 +53,9 @@ fun ProfileSettingsSheet(
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    ExpressiveModalBottomSheet(
+        onDismissRequest = onDismiss
+    ) { dismissSheet ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -85,7 +84,7 @@ fun ProfileSettingsSheet(
                     )
                 }
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = dismissSheet,
                     modifier = Modifier.size(32.dp)
                 ) {
                     Icon(

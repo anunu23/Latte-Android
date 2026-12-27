@@ -50,7 +50,6 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -61,11 +60,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.geometry.Rect
+import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
+import com.google.samples.latte.ui.components.ExpressiveZoomAlertDialog
+import com.google.samples.latte.ui.components.ExpressiveZoomDialog
+import com.google.samples.latte.ui.theme.captureBounds
+import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -87,7 +90,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.google.samples.latte.model.ChatConversation
 import com.google.samples.latte.model.FeedPost
@@ -142,7 +144,7 @@ fun ProfileScreen(
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
     onPlayAttachedTrack: (MusicTrack) -> Unit,
-    onOpenUserProfile: (UserProfile) -> Unit
+    onOpenUserProfile: (UserProfile, Rect?) -> Unit
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -156,7 +158,7 @@ fun ProfileScreen(
     var showCancelRequestDialog by remember(profileUser.uid) { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
-    var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
+    var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
 
     val coverPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -222,10 +224,12 @@ fun ProfileScreen(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         // Ảnh bìa (edge-to-edge sau thanh trạng thái)
+                        val coverBounds = rememberBoundsHolder()
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(200.dp)
+                                .captureBounds(coverBounds)
                                 .background(
                                     Brush.linearGradient(
                                         listOf(
@@ -236,13 +240,17 @@ fun ProfileScreen(
                                     )
                                 )
                                 .clickable(enabled = profileUser.coverUrl.isNotBlank()) {
-                                    activeImageViewer = listOf(
-                                        ViewerImageItem(
-                                            url = profileUser.coverUrl,
-                                            senderName = profileUser.displayName,
-                                            subtitle = "Ảnh bìa"
-                                        )
-                                    ) to 0
+                                    activeImageViewer = Triple(
+                                        listOf(
+                                            ViewerImageItem(
+                                                url = profileUser.coverUrl,
+                                                senderName = profileUser.displayName,
+                                                subtitle = "Ảnh bìa"
+                                            )
+                                        ),
+                                        0,
+                                        coverBounds.rect
+                                    )
                                 }
                         ) {
                             if (profileUser.coverUrl.isNotBlank()) {
@@ -486,9 +494,11 @@ fun ProfileScreen(
                             .offset(x = 16.dp, y = 152.dp)
                             .size(96.dp)
                     ) {
+                        val avatarBounds = rememberBoundsHolder()
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .captureBounds(avatarBounds)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.background)
                                 .padding(4.dp)
@@ -496,13 +506,17 @@ fun ProfileScreen(
                                     val avUrl = profileUser.avatarUrl.ifBlank {
                                         "https://i.pravatar.cc/200?u=${profileUser.uid}"
                                     }
-                                    activeImageViewer = listOf(
-                                        ViewerImageItem(
-                                            url = avUrl,
-                                            senderName = profileUser.displayName,
-                                            subtitle = "Ảnh đại diện"
-                                        )
-                                    ) to 0
+                                    activeImageViewer = Triple(
+                                        listOf(
+                                            ViewerImageItem(
+                                                url = avUrl,
+                                                senderName = profileUser.displayName,
+                                                subtitle = "Ảnh đại diện"
+                                            )
+                                        ),
+                                        0,
+                                        avatarBounds.rect
+                                    )
                                 }
                         ) {
                             UserAvatar(
@@ -832,6 +846,7 @@ fun ProfileScreen(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 previewFriends.forEach { friend ->
+                                    val friendAvatarBounds = rememberBoundsHolder()
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
@@ -840,7 +855,7 @@ fun ProfileScreen(
                                             .clickable {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 if (friend.uid != profileUser.uid) {
-                                                    onOpenUserProfile(friend)
+                                                    onOpenUserProfile(friend, friendAvatarBounds.rect)
                                                 }
                                             }
                                             .padding(vertical = 4.dp, horizontal = 2.dp)
@@ -848,7 +863,8 @@ fun ProfileScreen(
                                         UserAvatar(
                                             user = friend,
                                             size = 54.dp,
-                                            showOnlineBadge = true
+                                            showOnlineBadge = true,
+                                            modifier = Modifier.captureBounds(friendAvatarBounds)
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
@@ -1017,12 +1033,12 @@ fun ProfileScreen(
                             onCommentClick = { activeCommentPostId = post.id },
                             onShareClick = { activeSharePost = post },
                             onPlayTrack = onPlayAttachedTrack,
-                            onOpenUserProfile = { target ->
+                            onOpenUserProfile = { target, origin ->
                                 if (target.uid != profileUser.uid) {
-                                    onOpenUserProfile(target)
+                                    onOpenUserProfile(target, origin)
                                 }
                             },
-                            onOpenImage = { urls, index, authorName, timeLabel ->
+                            onOpenImage = { urls, index, authorName, timeLabel, origin ->
                                 val items = urls.map { url ->
                                     ViewerImageItem(
                                         url = url,
@@ -1030,7 +1046,7 @@ fun ProfileScreen(
                                         subtitle = timeLabel
                                     )
                                 }
-                                activeImageViewer = items to index
+                                activeImageViewer = Triple(items, index, origin)
                             }
                         )
                     }
@@ -1044,10 +1060,11 @@ fun ProfileScreen(
     }
 
     // Trình xem ảnh toàn màn hình (ảnh bìa, ảnh đại diện, ảnh bài viết)
-    activeImageViewer?.let { (items, startIndex) ->
+    activeImageViewer?.let { (items, startIndex, origin) ->
         ImageViewerDialog(
             items = items,
             initialIndex = startIndex,
+            originBounds = origin,
             onDismiss = { activeImageViewer = null }
         )
     }
@@ -1109,7 +1126,7 @@ fun ProfileScreen(
 
     // Cửa sổ nhỏ khi bấm vào nút "Bạn bè": Hủy kết bạn hoặc Chặn
     if (showFriendActionDialog && !isOwnProfile) {
-        Dialog(onDismissRequest = { showFriendActionDialog = false }) {
+        ExpressiveZoomDialog(onDismissRequest = { showFriendActionDialog = false }) { dismiss ->
             Card(
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(
@@ -1143,7 +1160,7 @@ fun ProfileScreen(
                             )
                         }
                         IconButton(
-                            onClick = { showFriendActionDialog = false },
+                            onClick = dismiss,
                             modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
@@ -1163,8 +1180,8 @@ fun ProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                showFriendActionDialog = false
                                 onUnfriend(profileUser)
+                                dismiss()
                             }
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1194,8 +1211,8 @@ fun ProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                showFriendActionDialog = false
                                 onBlockUser(profileUser)
+                                dismiss()
                             }
                             .padding(horizontal = 18.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1228,49 +1245,26 @@ fun ProfileScreen(
 
     // Xác nhận hủy lời mời kết bạn khi bấm vào nút "Đã gửi"
     if (showCancelRequestDialog && !isOwnProfile) {
-        AlertDialog(
-            onDismissRequest = { showCancelRequestDialog = false },
-            title = { Text("Hủy lời mời kết bạn?") },
-            text = { Text("Lời mời kết bạn đã gửi tới ${profileUser.displayName} đang chờ xác nhận. Bạn muốn thu hồi không?") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showCancelRequestDialog = false
-                        onCancelFriendRequest(profileUser)
-                    }
-                ) {
-                    Text("Hủy lời mời", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCancelRequestDialog = false }) {
-                    Text("Giữ lại")
-                }
-            }
+        ExpressiveZoomAlertDialog(
+            title = "Hủy lời mời kết bạn?",
+            text = "Lời mời kết bạn đã gửi tới ${profileUser.displayName} đang chờ xác nhận. Bạn muốn thu hồi không?",
+            confirmText = "Hủy lời mời",
+            dismissText = "Giữ lại",
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = { onCancelFriendRequest(profileUser) },
+            onDismiss = { showCancelRequestDialog = false }
         )
     }
 
     // Xác nhận bỏ chặn khi bấm vào nút "Đã chặn"
     if (showUnblockDialog && !isOwnProfile) {
-        AlertDialog(
-            onDismissRequest = { showUnblockDialog = false },
-            title = { Text("Bỏ chặn ${profileUser.displayName}?") },
-            text = { Text("Sau khi bỏ chặn, bạn có thể nhắn tin và gửi lời mời kết bạn lại.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showUnblockDialog = false
-                        onUnblockUser(profileUser)
-                    }
-                ) {
-                    Text("Bỏ chặn")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUnblockDialog = false }) {
-                    Text("Hủy")
-                }
-            }
+        ExpressiveZoomAlertDialog(
+            title = "Bỏ chặn ${profileUser.displayName}?",
+            text = "Sau khi bỏ chặn, bạn có thể nhắn tin và gửi lời mời kết bạn lại.",
+            confirmText = "Bỏ chặn",
+            dismissText = "Hủy",
+            onConfirm = { onUnblockUser(profileUser) },
+            onDismiss = { showUnblockDialog = false }
         )
     }
 
@@ -1284,7 +1278,7 @@ fun ProfileScreen(
             onSelectFriend = { friend ->
                 showFriendsSheet = false
                 if (friend.uid != profileUser.uid) {
-                    onOpenUserProfile(friend)
+                    onOpenUserProfile(friend, null)
                 }
             },
             onMessageFriend = { friend ->
@@ -1309,11 +1303,11 @@ private fun FriendsListModalSheet(
     val halfScreenHeight = (configuration.screenHeightDp * 0.5f).dp
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    ExpressiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-    ) {
+    ) { dismissSheet ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1342,7 +1336,7 @@ private fun FriendsListModalSheet(
                     )
                 }
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = dismissSheet,
                     modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
@@ -1510,11 +1504,10 @@ private fun EditProfileModalSheet(
         hobbiesInput.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     }
 
-    ModalBottomSheet(
+    ExpressiveModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+        sheetState = sheetState
+    ) { dismissSheet ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1533,7 +1526,7 @@ private fun EditProfileModalSheet(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = dismissSheet, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Đóng")
                 }
             }

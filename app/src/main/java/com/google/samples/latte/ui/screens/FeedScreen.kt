@@ -75,7 +75,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.geometry.Rect
+import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
+import com.google.samples.latte.ui.theme.captureBounds
+import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
@@ -129,7 +132,7 @@ fun FeedScreen(
     onShareToProfile: (post: FeedPost, caption: String) -> Unit = { _, _ -> },
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
-    onOpenUserProfile: (UserProfile) -> Unit = {},
+    onOpenUserProfile: (UserProfile, Rect?) -> Unit = { _, _ -> },
     activeTrackVideoId: String? = null,
     isActiveTrackPlaying: Boolean = false,
     onPlayAttachedTrack: (MusicTrack) -> Unit,
@@ -145,7 +148,7 @@ fun FeedScreen(
     var showComposerSheet by remember { mutableStateOf(false) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
     var activeSharePost by remember { mutableStateOf<FeedPost?>(null) }
-    var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
+    var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -230,7 +233,7 @@ fun FeedScreen(
                         onShareClick = { activeSharePost = post },
                         onPlayTrack = onPlayAttachedTrack,
                         onOpenUserProfile = onOpenUserProfile,
-                        onOpenImage = { urls, index, authorName, timeLabel ->
+                        onOpenImage = { urls, index, authorName, timeLabel, origin ->
                             val viewerItems = urls.map { url ->
                                 ViewerImageItem(
                                     url = url,
@@ -238,7 +241,7 @@ fun FeedScreen(
                                     subtitle = timeLabel
                                 )
                             }
-                            activeImageViewer = viewerItems to index
+                            activeImageViewer = Triple(viewerItems, index, origin)
                         },
                         refreshTick = feedRefreshTick
                     )
@@ -282,10 +285,11 @@ fun FeedScreen(
     }
 
     // Trình xem ảnh toàn màn hình (vuốt ngang giữa các ảnh album, phóng to 2 ngón, vuốt xuống để đóng)
-    activeImageViewer?.let { (items, startIndex) ->
+    activeImageViewer?.let { (items, startIndex, origin) ->
         ImageViewerDialog(
             items = items,
             initialIndex = startIndex,
+            originBounds = origin,
             onDismiss = { activeImageViewer = null }
         )
     }
@@ -357,8 +361,8 @@ internal fun FeedPostCard(
     onCommentClick: () -> Unit,
     onShareClick: () -> Unit,
     onPlayTrack: (MusicTrack) -> Unit,
-    onOpenUserProfile: (UserProfile) -> Unit = {},
-    onOpenImage: (urls: List<String>, index: Int, authorName: String, timeLabel: String) -> Unit,
+    onOpenUserProfile: (UserProfile, Rect?) -> Unit = { _, _ -> },
+    onOpenImage: (urls: List<String>, index: Int, authorName: String, timeLabel: String, origin: Rect?) -> Unit,
     refreshTick: Long = 0L
 ) {
     val motion = LocalMotionProfile.current
@@ -388,13 +392,14 @@ internal fun FeedPostCard(
                 val shareTimeText = remember(post.sharedAtEpochMs, post.createdAtEpochMs, refreshTick) {
                     TimeFormatters.relativeTimeVi(post.sharedAtEpochMs ?: post.createdAtEpochMs)
                 }
+                val sharerAvatarBounds = rememberBoundsHolder()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onOpenUserProfile(sharer) }
+                        .clickable { onOpenUserProfile(sharer, sharerAvatarBounds.rect) }
                         .padding(vertical = 2.dp)
                 ) {
                     Icon(
@@ -404,7 +409,11 @@ internal fun FeedPostCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    UserAvatar(user = sharer, size = 22.dp)
+                    UserAvatar(
+                        user = sharer,
+                        size = 22.dp,
+                        modifier = Modifier.captureBounds(sharerAvatarBounds)
+                    )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = buildAnnotatedString {
@@ -433,6 +442,7 @@ internal fun FeedPostCard(
             }
 
             // Header tác giả + nhạc đính kèm dạng tiêu đề chạy ngang hàng với tên hiển thị
+            val authorAvatarBounds = rememberBoundsHolder()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -442,8 +452,9 @@ internal fun FeedPostCard(
                     size = 42.dp,
                     showOnlineBadge = true,
                     modifier = Modifier
+                        .captureBounds(authorAvatarBounds)
                         .clip(CircleShape)
-                        .clickable { onOpenUserProfile(post.author) }
+                        .clickable { onOpenUserProfile(post.author, authorAvatarBounds.rect) }
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(
@@ -453,7 +464,7 @@ internal fun FeedPostCard(
                         Modifier.weight(1f)
                     })
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenUserProfile(post.author) }
+                        .clickable { onOpenUserProfile(post.author, authorAvatarBounds.rect) }
                         .padding(vertical = 2.dp)
                 ) {
                     Text(
@@ -572,6 +583,7 @@ internal fun FeedPostCard(
                     TimeFormatters.relativeTimeVi(post.createdAtEpochMs)
                 }
                 if (post.imageUrls.size == 1) {
+                    val photoBounds = rememberBoundsHolder()
                     AsyncImage(
                         model = post.imageUrls.first(),
                         contentDescription = "Ảnh bài viết (chạm để phóng to)",
@@ -579,9 +591,10 @@ internal fun FeedPostCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 190.dp, max = 280.dp)
+                            .captureBounds(photoBounds)
                             .clip(RoundedCornerShape(20.dp))
                             .clickable {
-                                onOpenImage(post.imageUrls, 0, post.author.displayName, postTimeLabel)
+                                onOpenImage(post.imageUrls, 0, post.author.displayName, postTimeLabel, photoBounds.rect)
                             }
                     )
                 } else {
@@ -590,12 +603,14 @@ internal fun FeedPostCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         itemsIndexed(post.imageUrls) { idx, imgUrl ->
+                            val albumPhotoBounds = rememberBoundsHolder()
                             Box(
                                 modifier = Modifier
                                     .size(width = 240.dp, height = 210.dp)
+                                    .captureBounds(albumPhotoBounds)
                                     .clip(RoundedCornerShape(20.dp))
                                     .clickable {
-                                        onOpenImage(post.imageUrls, idx, post.author.displayName, postTimeLabel)
+                                        onOpenImage(post.imageUrls, idx, post.author.displayName, postTimeLabel, albumPhotoBounds.rect)
                                     }
                             ) {
                                 AsyncImage(
@@ -840,10 +855,9 @@ private fun CreatePostModalSheet(
         "https://images.unsplash.com/photo-1516280440614-37939bbacd81?w=900"
     )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    ExpressiveModalBottomSheet(
+        onDismissRequest = onDismiss
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1025,11 +1039,11 @@ internal fun CommentsModalSheet(
         }
     }
 
-    ModalBottomSheet(
+    ExpressiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-    ) {
+    ) { dismissSheet ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1049,7 +1063,7 @@ internal fun CommentsModalSheet(
                     fontWeight = FontWeight.SemiBold
                 )
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = dismissSheet,
                     modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
@@ -1330,10 +1344,9 @@ internal fun SharePostModalSheet(
 ) {
     var shareCaption by remember { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    ExpressiveModalBottomSheet(
+        onDismissRequest = onDismiss
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()

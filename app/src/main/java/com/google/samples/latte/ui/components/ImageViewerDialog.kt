@@ -2,6 +2,7 @@ package com.google.samples.latte.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,14 +55,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,7 +74,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
-import com.google.samples.latte.ui.theme.CrispOutEasing
+import com.google.samples.latte.ui.theme.LocalMotionProfile
+import com.google.samples.latte.ui.theme.MorphingContainerShape
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -84,46 +88,65 @@ data class ViewerImageItem(
 )
 
 /**
- * Trình xem ảnh toàn màn hình dùng chung cho Bảng tin (Feed) và Tin nhắn (Chat):
- * - Vuốt ngang giữa các ảnh trong album hoặc ảnh đã gửi trong cuộc trò chuyện (HorizontalPager).
- * - Chụm 2 ngón phóng to/thu nhỏ (1x..4x) + kéo di chuyển khi đã phóng to.
- * - Chạm đúp để phóng to nhanh 2.5x / thu về 1x; chạm 1 lần để ẩn/hiện thanh công cụ.
- * - Vuốt xuống ở mức 1x để đóng nhanh, hỗ trợ nút Chia sẻ và nút Đóng rõ ràng.
+ * Trình xem ảnh toàn màn hình đồng bộ với MotionProfile:
+ * - Nếu có originBounds: phóng to mượt từ đúng vị trí ảnh thumbnail ra tràn màn hình và thu nhỏ về lại khi đóng.
+ * - Vuốt ngang giữa các ảnh album/chat, chụm 2 ngón phóng to 1x..4x, chạm đúp 2.5x, vuốt dọc xuống để đóng mềm.
  */
 @Composable
 fun ImageViewerDialog(
     items: List<ViewerImageItem>,
     initialIndex: Int = 0,
+    originBounds: Rect? = null,
     onDismiss: () -> Unit
 ) {
     if (items.isEmpty()) return
 
     val context = LocalContext.current
+    val motion = LocalMotionProfile.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val safeInitial = initialIndex.coerceIn(0, items.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { items.size })
 
     var showChrome by remember { mutableStateOf(true) }
     var currentPageScale by remember { mutableFloatStateOf(1f) }
+    var isClosing by remember { mutableStateOf(false) }
     val dismissOffsetY = remember { Animatable(0f) }
-    val openAlpha = remember { Animatable(0f) }
+    val openProgress = remember { Animatable(0f, visibilityThreshold = 0.002f) }
+
+    val startCornerPx = remember(density) { with(density) { 20.dp.toPx() } }
+    val validOrigin = originBounds?.takeIf { it.width > 1f && it.height > 1f }
 
     LaunchedEffect(Unit) {
-        openAlpha.animateTo(1f, tween(durationMillis = 170, easing = CrispOutEasing))
+        openProgress.animateTo(1f, motion.containerExpandSpec())
     }
 
     LaunchedEffect(pagerState.currentPage) {
         currentPageScale = 1f
     }
 
+    val animatedDismiss: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            scope.launch {
+                openProgress.animateTo(0f, motion.containerCollapseSpec())
+                onDismiss()
+            }
+        }
+    }
+
+    BackHandler(onBack = animatedDismiss)
+
     val currentItem = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
+    val p = openProgress.value.coerceIn(0f, 1f)
     val dragDismissRatio = (abs(dismissOffsetY.value) / 520f).coerceIn(0f, 1f)
-    val backdropAlpha = (openAlpha.value * (1f - dragDismissRatio * 0.65f)).coerceIn(0f, 1f)
+    val backdropAlpha = (p * (1f - dragDismissRatio * 0.65f)).coerceIn(0f, 1f)
+    val canMorphToOrigin = validOrigin != null && pagerState.currentPage == safeInitial && abs(dismissOffsetY.value) < 6f
 
     var resetZoomSignal by remember { mutableStateOf(0) }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = animatedDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -136,15 +159,33 @@ fun ImageViewerDialog(
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = currentPageScale <= 1.03f && abs(dismissOffsetY.value) < 6f,
+                userScrollEnabled = currentPageScale <= 1.03f && abs(dismissOffsetY.value) < 6f && !isClosing,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val s = (1f - dragDismissRatio * 0.14f).coerceIn(0.86f, 1f)
-                        translationY = dismissOffsetY.value
-                        scaleX = s
-                        scaleY = s
-                        alpha = openAlpha.value
+                        val sDrag = (1f - dragDismissRatio * 0.14f).coerceIn(0.86f, 1f)
+                        if (canMorphToOrigin && validOrigin != null && p < 0.998f) {
+                            shape = MorphingContainerShape(
+                                progress = p,
+                                origin = validOrigin,
+                                startCornerPx = startCornerPx,
+                                endCornerPx = 0f
+                            )
+                            clip = true
+                            val zoomS = 0.88f + 0.12f * p
+                            scaleX = zoomS * sDrag
+                            scaleY = zoomS * sDrag
+                            translationY = dismissOffsetY.value
+                            alpha = (p / 0.35f).coerceIn(0f, 1f)
+                        } else {
+                            shape = RectangleShape
+                            clip = false
+                            val zoomS = 0.86f + 0.14f * p
+                            scaleX = zoomS * sDrag
+                            scaleY = zoomS * sDrag
+                            translationY = dismissOffsetY.value
+                            alpha = (p / 0.60f).coerceIn(0f, 1f)
+                        }
                     }
             ) { pageIndex ->
                 val item = items[pageIndex]
@@ -160,17 +201,17 @@ fun ImageViewerDialog(
                     onSingleTap = { showChrome = !showChrome },
                     onVerticalDragDelta = { deltaY ->
                         scope.launch {
-                            dismissOffsetY.snapTo((dismissOffsetY.value + deltaY).coerceIn(-600f, 600f))
+                            dismissOffsetY.snapTo((dismissOffsetY.value + deltaY).coerceIn(-620f, 620f))
                         }
                     },
                     onVerticalDragEnd = {
-                        if (abs(dismissOffsetY.value) > 190f) {
-                            onDismiss()
+                        if (abs(dismissOffsetY.value) > 180f) {
+                            animatedDismiss()
                         } else {
                             scope.launch {
                                 dismissOffsetY.animateTo(
                                     targetValue = 0f,
-                                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 560f)
+                                    animationSpec = motion.overscrollSpring()
                                 )
                             }
                         }
@@ -180,9 +221,9 @@ fun ImageViewerDialog(
 
             // Thanh tiêu đề phía trên
             AnimatedVisibility(
-                visible = showChrome && dragDismissRatio < 0.18f,
+                visible = showChrome && !isClosing && p > 0.72f && dragDismissRatio < 0.18f,
                 enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(120)),
+                exit = fadeOut(tween(110)),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 Row(
@@ -201,7 +242,7 @@ fun ImageViewerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = animatedDismiss,
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
@@ -292,9 +333,9 @@ fun ImageViewerDialog(
 
             // Thanh chỉ báo trang & nút đặt lại thu phóng phía dưới
             AnimatedVisibility(
-                visible = showChrome && dragDismissRatio < 0.18f && (items.size > 1 || currentPageScale > 1.05f),
+                visible = showChrome && !isClosing && p > 0.72f && dragDismissRatio < 0.18f && (items.size > 1 || currentPageScale > 1.05f),
                 enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(120)),
+                exit = fadeOut(tween(110)),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 Column(
@@ -400,7 +441,7 @@ private fun ZoomableImagePage(
 
     val animatedScale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = spring(dampingRatio = 0.88f, stiffness = 620f),
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 560f),
         label = "viewer_zoom_scale"
     )
 

@@ -85,7 +85,12 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.geometry.Rect
+import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
+import com.google.samples.latte.ui.components.ExpressiveZoomDialog
+import com.google.samples.latte.ui.components.ZoomVideoPlayerDialog
+import com.google.samples.latte.ui.theme.captureBounds
+import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -121,7 +126,6 @@ import com.google.samples.latte.ui.components.MusicSourceBadge
 import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.components.MusicTrackCover
 import com.google.samples.latte.ui.components.UserAvatar
-import com.google.samples.latte.ui.components.VideoPlayerDialog
 import com.google.samples.latte.util.TimeFormatters
 
 private enum class MusicSyncSourceChoice {
@@ -169,6 +173,7 @@ fun ChatScreen(
     val roomProgress = remember { Animatable(if (selectedConv != null) 1f else 0f, visibilityThreshold = 0.002f) }
     var retainedConv by remember { mutableStateOf(selectedConv) }
     var isPredictiveBacking by remember { mutableStateOf(false) }
+    var roomOriginBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(selectedConv?.id) {
         val nextId = selectedConv?.id
@@ -238,14 +243,14 @@ fun ChatScreen(
                 conversations = conversations,
                 syncRooms = syncRooms,
                 bottomBarInset = bottomBarInset,
-                onOpenConversation = { conv ->
+                onOpenConversation = { conv, origin ->
                     if (isListInteractive) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        roomOriginBounds = origin
                         animTargetConvId = conv.id
                         retainedConv = conv
                         isPredictiveBacking = false
                         roomAnimJob?.cancel()
-                        // Khởi chạy ngay trong callback nhấn (UNDISPATCHED) để khung chat trượt ra ngay không chờ LaunchedEffect
                         roomAnimJob = roomScope.launch(start = CoroutineStart.UNDISPATCHED) {
                             if (roomProgress.value <= 0.05f) roomProgress.snapTo(0f)
                             roomProgress.animateTo(1f, motion.drillInSpec())
@@ -262,25 +267,31 @@ fun ChatScreen(
                     .fillMaxSize()
                     .zIndex(1f)
                     .graphicsLayer {
-                        val p = roomProgress.value
+                        val p = roomProgress.value.coerceIn(0f, 1f)
                         val inv = 1f - p
-                        val slideDistance = if (selectedConv == null && !isPredictiveBacking) {
-                            size.width
+                        if (isPredictiveBacking) {
+                            translationX = size.width * inv * 0.85f
+                            val dragScale = 0.93f + 0.07f * p
+                            scaleX = dragScale
+                            scaleY = dragScale
+                            val cornerDp = (inv * 56f).coerceIn(0f, 24f).dp
+                            shape = RoundedCornerShape(cornerDp)
+                            clip = cornerDp > 0.5.dp
+                            alpha = (p / 0.45f).coerceIn(0f, 1f)
                         } else {
-                            size.width * motion.drillSlideFraction
-                        }
-                        translationX = if (isPredictiveBacking) {
-                            size.width * (1f - p) * 0.42f
-                        } else {
-                            slideDistance * inv
-                        }
-                        val dragScale = if (isPredictiveBacking) 0.945f + 0.055f * p else 1f
-                        scaleX = dragScale
-                        scaleY = dragScale
-                        alpha = if (selectedConv != null && !isPredictiveBacking) {
-                            (0.82f + 0.18f * p).coerceIn(0f, 1f)
-                        } else {
-                            (p * 1.15f).coerceIn(0f, 1f)
+                            val startX = if (roomOriginBounds != null) size.width * 0.16f else size.width * motion.drillSlideFraction
+                            translationX = if (selectedConv == null) size.width * inv else startX * inv
+                            val s = 0.955f + 0.045f * p
+                            scaleX = s
+                            scaleY = s
+                            val cornerDp = (inv * 24f).coerceIn(0f, 20f).dp
+                            shape = RoundedCornerShape(cornerDp)
+                            clip = cornerDp > 0.5.dp
+                            alpha = if (selectedConv != null) {
+                                (0.72f + 0.28f * p).coerceIn(0f, 1f)
+                            } else {
+                                (p / 0.55f).coerceIn(0f, 1f)
+                            }
                         }
                     }
                     .background(MaterialTheme.colorScheme.surface)
@@ -323,7 +334,7 @@ private fun ConversationListView(
     conversations: List<ChatConversation>,
     syncRooms: Map<String, SyncPlaybackState>,
     bottomBarInset: Dp = 0.dp,
-    onOpenConversation: (ChatConversation) -> Unit
+    onOpenConversation: (ChatConversation, Rect?) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     val filtered = remember(conversations, query) {
@@ -365,12 +376,14 @@ private fun ConversationListView(
             ) { _, conv ->
                 val activeRoom = syncRooms[conv.syncRoomId]
                 val cardInteraction = remember { MutableInteractionSource() }
+                val cardBounds = rememberBoundsHolder()
                 Card(
                     interactionSource = cardInteraction,
                     modifier = Modifier
                         .animateItem()
+                        .captureBounds(cardBounds)
                         .expressivePressScale(cardInteraction, pressedScale = 0.972f),
-                    onClick = { onOpenConversation(conv) },
+                    onClick = { onOpenConversation(conv, cardBounds.rect) },
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = if (conv.unreadCount > 0)
@@ -478,11 +491,12 @@ private fun ChatRoomView(
     onConnectSyncBar: (MusicTrack?) -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
+    val haptics = LocalHapticFeedback.current
     var showStickerSheet by remember { mutableStateOf(false) }
     var showGifSheet by remember { mutableStateOf(false) }
     var showMusicSyncSheet by remember { mutableStateOf(false) }
     var activeVideoUrl by remember { mutableStateOf<String?>(null) }
-    var activeImageViewer by remember { mutableStateOf<Pair<List<ViewerImageItem>, Int>?>(null) }
+    var activeImageViewer by remember { mutableStateOf<Triple<List<ViewerImageItem>, Int, Rect?>?>(null) }
     var reactionTargetMsgId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openMusicSheetExternalTrigger) {
@@ -583,7 +597,7 @@ private fun ChatRoomView(
                     message = msg,
                     isMe = isMe,
                     onLongPress = { reactionTargetMsgId = msg.id },
-                    onOpenImage = { clickedMsg ->
+                    onOpenImage = { clickedMsg, origin ->
                         val mediaMessages = messages.filter {
                             (it.type == MessageType.IMAGE || it.type == MessageType.GIF) && it.mediaUrl.isNotBlank()
                         }
@@ -597,7 +611,7 @@ private fun ChatRoomView(
                         }
                         val startIdx = mediaMessages.indexOfFirst { it.id == clickedMsg.id }.coerceAtLeast(0)
                         if (items.isNotEmpty()) {
-                            activeImageViewer = items to startIdx
+                            activeImageViewer = Triple(items, startIdx, origin)
                         }
                     },
                     onOpenVideo = { url -> activeVideoUrl = url }
@@ -676,25 +690,42 @@ private fun ChatRoomView(
     }
 
     reactionTargetMsgId?.let { targetId ->
-        ModalBottomSheet(onDismissRequest = { reactionTargetMsgId = null }) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
+        ExpressiveZoomDialog(
+            onDismissRequest = { reactionTargetMsgId = null },
+            dimAlpha = 0.28f,
+            maxWidthDp = 360
+        ) { dismiss ->
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+                shadowElevation = 10.dp
             ) {
-                listOf("❤️", "😂", "😮", "🥹", "🔥", "🎧").forEach { emoji ->
-                    Surface(
-                        onClick = {
-                            onToggleReaction(targetId, emoji)
-                            reactionTargetMsgId = null
-                        },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(text = emoji, fontSize = 22.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf("❤️", "😂", "😮", "🥹", "🔥", "🎧").forEach { emoji ->
+                        val emojiInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleReaction(targetId, emoji)
+                                dismiss()
+                            },
+                            interactionSource = emojiInteraction,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(44.dp)
+                                .expressivePressScale(emojiInteraction, pressedScale = 0.84f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(text = emoji, fontSize = 22.sp)
+                            }
                         }
                     }
                 }
@@ -703,7 +734,7 @@ private fun ChatRoomView(
     }
 
     if (showStickerSheet) {
-        ModalBottomSheet(onDismissRequest = { showStickerSheet = false }) {
+        ExpressiveModalBottomSheet(onDismissRequest = { showStickerSheet = false }) { _ ->
             Column(modifier = Modifier.padding(18.dp)) {
                 Text("Bộ nhãn dán cảm xúc Google", style = MaterialTheme.typography.titleLarge)
                 Spacer(modifier = Modifier.height(12.dp))
@@ -750,7 +781,7 @@ private fun ChatRoomView(
             else MediaCatalog.trendingGifs.filter { it.title.contains(gifSearch, ignoreCase = true) }
         }
 
-        ModalBottomSheet(onDismissRequest = { showGifSheet = false }) {
+        ExpressiveModalBottomSheet(onDismissRequest = { showGifSheet = false }) { _ ->
             Column(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -859,7 +890,7 @@ private fun ChatRoomView(
             }
         }
 
-        ModalBottomSheet(onDismissRequest = { showMusicSyncSheet = false }) {
+        ExpressiveModalBottomSheet(onDismissRequest = { showMusicSyncSheet = false }) { _ ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1137,16 +1168,17 @@ private fun ChatRoomView(
         }
     }
 
-    activeImageViewer?.let { (items, startIndex) ->
+    activeImageViewer?.let { (items, startIndex, origin) ->
         ImageViewerDialog(
             items = items,
             initialIndex = startIndex,
+            originBounds = origin,
             onDismiss = { activeImageViewer = null }
         )
     }
 
     activeVideoUrl?.let { url ->
-        VideoPlayerDialog(videoUrl = url, onDismiss = { activeVideoUrl = null })
+        ZoomVideoPlayerDialog(videoUrl = url, onDismiss = { activeVideoUrl = null })
     }
 }
 
@@ -1156,7 +1188,7 @@ private fun ChatMessageBubble(
     message: ChatMessage,
     isMe: Boolean,
     onLongPress: () -> Unit,
-    onOpenImage: (ChatMessage) -> Unit,
+    onOpenImage: (ChatMessage, Rect?) -> Unit,
     onOpenVideo: (String) -> Unit
 ) {
     val bubbleShape = if (isMe) {
@@ -1187,12 +1219,14 @@ private fun ChatMessageBubble(
             }
 
             MessageType.IMAGE, MessageType.GIF -> {
+                val imgBounds = rememberBoundsHolder()
                 Card(
                     shape = bubbleShape,
                     modifier = Modifier
                         .widthIn(max = 260.dp)
+                        .captureBounds(imgBounds)
                         .combinedClickable(
-                            onClick = { onOpenImage(message) },
+                            onClick = { onOpenImage(message, imgBounds.rect) },
                             onLongClick = onLongPress
                         )
                 ) {

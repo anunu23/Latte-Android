@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
-import androidx.compose.foundation.OverscrollConfiguration
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -162,7 +161,7 @@ fun LatteTheme(
             MotionProfile.forRefreshRate(refreshState.activeHzRounded)
         }
         CompositionLocalProvider(
-            LocalOverscrollConfiguration provides OverscrollConfiguration(),
+            LocalOverscrollConfiguration provides null,
             LocalMotionProfile provides motionProfile
         ) {
             content()

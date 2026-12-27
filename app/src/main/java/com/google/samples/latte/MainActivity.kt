@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.google.samples.latte.ui.theme.CrispOutEasing
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlin.math.max
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -46,8 +47,15 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.geometry.Rect
+import coil.compose.AsyncImage
 import com.google.samples.latte.ui.theme.LocalMotionProfile
+import com.google.samples.latte.ui.theme.MorphingContainerShape
+import com.google.samples.latte.ui.theme.captureBounds
+import com.google.samples.latte.ui.theme.rememberBoundsHolder
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -114,6 +122,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -394,6 +403,8 @@ fun LatteAppRoot(
             var profileAnimJob by remember { mutableStateOf<Job?>(null) }
             var isProfilePredictiveBack by remember { mutableStateOf(false) }
             var profileSwipeEdge by remember { mutableFloatStateOf(1f) }
+            var profileOriginRect by remember { mutableStateOf<Rect?>(null) }
+            var profileOriginAvatarUrl by remember { mutableStateOf("") }
             var openChatMusicSheetTrigger by remember { mutableStateOf(false) }
 
             val activeChatConv = remember(conversations, activeChatConvId) {
@@ -513,35 +524,37 @@ fun LatteAppRoot(
                 }
             }
 
-            val openProfile: (UserProfile) -> Unit = { user ->
+            val openProfile: (UserProfile, Rect?) -> Unit = { user, originRect ->
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val wasClosed = retainedProfileUid == null
                 retainedProfileUid = user.uid
                 viewingProfileUid = user.uid
+                profileOriginRect = originRect?.takeIf { it.width > 1f && it.height > 1f }
+                profileOriginAvatarUrl = user.avatarUrl.ifBlank {
+                    "https://i.pravatar.cc/200?u=${user.uid}"
+                }
                 if (wasClosed) {
                     isProfilePredictiveBack = false
                     profileSwipeEdge = 1f
                 }
                 profileAnimJob?.cancel()
                 profileAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    if (wasClosed && profileProgress.value <= 0.02f) {
-                        profileProgress.snapTo(0f)
-                    }
-                    profileProgress.animateTo(1f, motion.profileEnterSpec())
+                    profileProgress.snapTo(0f)
+                    profileProgress.animateTo(1f, motion.containerExpandSpec())
                     isProfilePredictiveBack = false
                 }
             }
 
             val closeProfile: (Boolean) -> Unit = { keepPredictiveStyle ->
-                // Giữ nguyên chế độ predictive back cho tới khi trang trượt hẳn ra ngoài để không bị giật/nhảy khung hình
                 if (!keepPredictiveStyle) {
                     isProfilePredictiveBack = false
                 }
                 viewingProfileUid = null
                 profileAnimJob?.cancel()
                 profileAnimJob = tabScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    profileProgress.animateTo(0f, motion.profileExitSpec())
+                    profileProgress.animateTo(0f, motion.containerCollapseSpec())
                     retainedProfileUid = null
+                    profileOriginRect = null
                     isProfilePredictiveBack = false
                 }
             }
@@ -562,7 +575,27 @@ fun LatteAppRoot(
                 }
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+            var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { rootSizePx = it }
+            ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = profileProgress.value.coerceIn(0f, 1f)
+                        if (p > 0.002f) {
+                            val bgScale = 1f - 0.055f * p
+                            scaleX = bgScale
+                            scaleY = bgScale
+                        } else {
+                            scaleX = 1f
+                            scaleY = 1f
+                        }
+                    }
+            ) {
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = {
@@ -604,15 +637,21 @@ fun LatteAppRoot(
                                         IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); activeChatConvId = null }) {
                                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Quay lại")
                                         }
+                                        val chatPartnerAvatarBounds = rememberBoundsHolder()
                                         Row(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .clickable { openProfile(detailConv.partner) }
+                                                .clickable { openProfile(detailConv.partner, chatPartnerAvatarBounds.rect) }
                                                 .padding(horizontal = 4.dp, vertical = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            UserAvatar(user = detailConv.partner, size = 40.dp, showOnlineBadge = true)
+                                            UserAvatar(
+                                                user = detailConv.partner,
+                                                size = 40.dp,
+                                                showOnlineBadge = true,
+                                                modifier = Modifier.captureBounds(chatPartnerAvatarBounds)
+                                            )
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
@@ -707,13 +746,15 @@ fun LatteAppRoot(
                                                     )
                                                 }
                                                 Spacer(modifier = Modifier.width(6.dp))
+                                                val topAvatarBounds = rememberBoundsHolder()
                                                 UserAvatar(
                                                     user = loggedInUser,
                                                     size = 36.dp,
                                                     showOnlineBadge = true,
                                                     modifier = Modifier
+                                                        .captureBounds(topAvatarBounds)
                                                         .clip(CircleShape)
-                                                        .clickable { openProfile(loggedInUser) }
+                                                        .clickable { openProfile(loggedInUser, topAvatarBounds.rect) }
                                                 )
                                             }
                                         }
@@ -829,7 +870,7 @@ fun LatteAppRoot(
                                 onIncrementExternalShare = { postId ->
                                     vm.repository.incrementShareCount(postId)
                                 },
-                                onOpenUserProfile = { user -> openProfile(user) },
+                                onOpenUserProfile = { user, origin -> openProfile(user, origin) },
                                 activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
                                 isActiveTrackPlaying = activeSyncState?.isPlaying == true,
                                 onPlayAttachedTrack = { track ->
@@ -972,7 +1013,7 @@ fun LatteAppRoot(
                                     ActivityNotificationHelper.cancelByRequester(context, notifications, requester.uid)
                                     vm.declineFriendRequest(requester)
                                 },
-                                onOpenUserProfile = { user -> openProfile(user) },
+                                onOpenUserProfile = { user, origin -> openProfile(user, origin) },
                                 onToggleLike = { postId -> vm.toggleLike(postId) },
                                 onAddComment = { postId, text, parentId, replyTo ->
                                     vm.commentOnPost(postId, text, parentId, replyTo)
@@ -1076,6 +1117,8 @@ fun LatteAppRoot(
                 }
             }
 
+            } // đóng Box nền mờ lùi nhẹ khi phóng to trang cá nhân
+
             val activeProfileUid = viewingProfileUid ?: retainedProfileUid
             val activeProfileUser = remember(activeProfileUid, loggedInUser, posts, conversations, listeningBoxes, friendshipsByUser) {
                 activeProfileUid?.let { uid ->
@@ -1092,13 +1135,14 @@ fun LatteAppRoot(
             }
 
             if (activeProfileUser != null) {
-                // Lớp nền mờ nhẹ phía sau tạo chiều sâu mượt mà khi trượt mở hoặc quay lại trang cá nhân
+                val originRect = profileOriginRect?.takeIf { it.width > 1f && it.height > 1f }
+                // Lớp nền mờ nhẹ phía sau tạo chiều sâu như màn hình chính lùi xuống khi mở app
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(9f)
                         .graphicsLayer {
-                            alpha = (profileProgress.value * 0.24f).coerceIn(0f, 0.24f)
+                            alpha = (profileProgress.value * 0.34f).coerceIn(0f, 0.34f)
                         }
                         .background(Color.Black)
                 )
@@ -1111,25 +1155,65 @@ fun LatteAppRoot(
                             val inv = 1f - p
                             if (isProfilePredictiveBack) {
                                 translationX = profileSwipeEdge * size.width * inv * 0.92f
-                                val s = 0.92f + 0.08f * p
+                                val s = 0.90f + 0.10f * p
                                 scaleX = s
                                 scaleY = s
-                                val cornerDp = (inv * 56f).coerceIn(0f, 24f).dp
+                                val cornerDp = (inv * 58f).coerceIn(0f, 26f).dp
+                                shape = RoundedCornerShape(cornerDp)
+                                clip = cornerDp > 0.5.dp
+                                shadowElevation = 22.dp.toPx() * p
+                                alpha = (p / 0.42f).coerceIn(0f, 1f)
+                            } else if (originRect != null && p < 0.998f) {
+                                // Phóng to tròn từ đúng tọa độ Avatar ra tràn màn hình (giống nhấn icon app trên launcher!)
+                                shape = MorphingContainerShape(
+                                    progress = p,
+                                    origin = originRect,
+                                    endCornerPx = 0f
+                                )
+                                clip = true
+                                translationX = 0f
+                                scaleX = 1f
+                                scaleY = 1f
+                                shadowElevation = 20.dp.toPx() * p
+                                alpha = 1f
+                            } else if (originRect == null && p < 0.998f) {
+                                val s = 0.84f + 0.16f * p
+                                scaleX = s
+                                scaleY = s
+                                val cornerDp = (inv * 28f).coerceIn(0f, 28f).dp
                                 shape = RoundedCornerShape(cornerDp)
                                 clip = cornerDp > 0.5.dp
                                 shadowElevation = 20.dp.toPx() * p
-                                alpha = (p / 0.42f).coerceIn(0f, 1f)
+                                alpha = (p / 0.50f).coerceIn(0f, 1f)
                             } else {
-                                translationX = size.width * inv
+                                translationX = 0f
                                 scaleX = 1f
                                 scaleY = 1f
                                 shape = RectangleShape
                                 clip = false
-                                shadowElevation = 18.dp.toPx() * p
+                                shadowElevation = 0f
                                 alpha = 1f
                             }
                         }
+                        .background(MaterialTheme.colorScheme.background)
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = profileProgress.value.coerceIn(0f, 1f)
+                                if (!isProfilePredictiveBack && originRect != null && p < 0.998f) {
+                                    val innerScale = 0.86f + 0.14f * p
+                                    scaleX = innerScale
+                                    scaleY = innerScale
+                                    alpha = ((p - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                } else {
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    alpha = 1f
+                                }
+                            }
+                    ) {
                     ProfileScreen(
                         profileUser = activeProfileUser,
                         currentUser = loggedInUser,
@@ -1183,8 +1267,51 @@ fun LatteAppRoot(
                         onPlayAttachedTrack = { track ->
                             vm.togglePostTrack(track, "Trang cá nhân • ${track.artist}")
                         },
-                        onOpenUserProfile = { target -> openProfile(target) }
+                        onOpenUserProfile = { target, origin -> openProfile(target, origin) }
                     )
+                    }
+                    // Lớp icon Avatar phóng to đồng tâm đúng từ tọa độ gốc rồi mờ dần nhường chỗ cho Trang cá nhân (zero recomposition per frame)
+                    if (!isProfilePredictiveBack && originRect != null) {
+                        val density = LocalDensity.current
+                        val origW = originRect.width.coerceAtLeast(1f)
+                        val origH = originRect.height.coerceAtLeast(1f)
+                        val origWDp = with(density) { origW.toDp() }
+                        val origHDp = with(density) { origH.toDp() }
+                        val origMax = max(origW, origH)
+                        val fullWPx = rootSizePx.width.toFloat().coerceAtLeast(origW)
+                        val fullHPx = rootSizePx.height.toFloat().coerceAtLeast(origH)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val p = profileProgress.value.coerceIn(0f, 1f)
+                                    alpha = (1f - p / 0.38f).coerceIn(0f, 1f)
+                                }
+                                .background(MaterialTheme.colorScheme.background)
+                        )
+                        AsyncImage(
+                            model = profileOriginAvatarUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = origWDp, height = origHDp)
+                                .graphicsLayer {
+                                    val p = profileProgress.value.coerceIn(0f, 1f)
+                                    val curL = originRect.left * (1f - p)
+                                    val curT = originRect.top * (1f - p)
+                                    val curR = originRect.right + (fullWPx - originRect.right) * p
+                                    val curB = originRect.bottom + (fullHPx - originRect.bottom) * p
+                                    val curCx = (curL + curR) * 0.5f
+                                    val curCy = (curT + curB) * 0.5f
+                                    val s = (max(curR - curL, curB - curT) / origMax).coerceAtLeast(1f)
+                                    scaleX = s
+                                    scaleY = s
+                                    translationX = curCx - origW * 0.5f
+                                    translationY = curCy - origH * 0.5f
+                                    alpha = (1f - p / 0.36f).coerceIn(0f, 1f)
+                                }
+                        )
+                    }
                 }
             }
             } // đóng Box bao ngoài Scaffold + ProfileScreen toàn màn hình

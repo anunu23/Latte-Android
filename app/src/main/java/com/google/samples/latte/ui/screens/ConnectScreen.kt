@@ -53,7 +53,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.google.samples.latte.ui.components.ExpressiveModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -420,10 +420,9 @@ private fun CreateListeningBoxSheet(
 
     val selectableVibes = MediaCatalog.vibeCategories.drop(2)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    ExpressiveModalBottomSheet(
+        onDismissRequest = onDismiss
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -465,7 +464,10 @@ private fun CreateListeningBoxSheet(
             }
 
             Text("Chọn tâm trạng (Vibe):", style = MaterialTheme.typography.labelLarge)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                modifier = Modifier.stretchOverscroll(Orientation.Horizontal),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(selectableVibes) { vibe ->
                     FilterChip(
                         selected = selectedVibe == vibe,
@@ -530,10 +532,10 @@ private fun LiveListeningBoxRoomSheet(
         else -> null
     }
 
-    ModalBottomSheet(
+    ExpressiveModalBottomSheet(
         onDismissRequest = onDismissKeepListening,
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-    ) {
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
