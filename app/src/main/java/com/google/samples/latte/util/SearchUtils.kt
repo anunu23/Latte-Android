@@ -6,6 +6,7 @@ import java.util.Locale
 object SearchUtils {
     private val diacriticsRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val usernameRegex = Regex("^[a-z0-9_]{3,24}$")
+    private val mentionRegex = Regex("(?<![a-zA-Z0-9_])@([a-zA-Z0-9_]{3,24})")
 
     fun normalizeForSearch(input: String): String {
         val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
@@ -68,5 +69,16 @@ object SearchUtils {
             .trim('_')
         val padded = if (base.length < 3) "${base}_01" else base
         return padded.take(24)
+    }
+
+    /**
+     * Tách danh sách username (chữ thường, không trùng) được nhắc đến bằng @username trong văn bản.
+     */
+    fun extractMentionedUsernames(text: String): List<String> {
+        if (text.isBlank() || !text.contains('@')) return emptyList()
+        return mentionRegex.findAll(text)
+            .map { it.groupValues[1].lowercase(Locale.ROOT) }
+            .distinct()
+            .toList()
     }
 }

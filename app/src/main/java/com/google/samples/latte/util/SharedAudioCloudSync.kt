@@ -27,6 +27,8 @@ object SharedAudioCloudSync {
 
     const val URI_SCHEME = "latte-audio://"
     private const val CACHE_DIR_NAME = "latte_shared_audio"
+    private const val UPLOADED_PREFS = "latte_shared_audio_prefs"
+    private const val EXPIRE_AFTER_MS = 24L * 60L * 60L * 1000L
     private const val CHUNK_SIZE_BYTES = 180 * 1024 // 180 KB raw ~ 240 KB Base64 / chunk
     const val MAX_AUDIO_FILE_BYTES = 12L * 1024L * 1024L // 12 MB
     private const val DEFAULT_RTDB_URL =
@@ -201,6 +203,7 @@ object SharedAudioCloudSync {
             }
 
             ref.child("meta/ready").setValue(true).await()
+            recordUploadedAudio(appCtx, audioId)
             onProgress(100)
 
             Result.success(
@@ -261,7 +264,7 @@ object SharedAudioCloudSync {
             }
             if (!metaSnap.exists()) {
                 return@withContext Result.failure(
-                    IllegalStateException("Tệp nhạc không còn tồn tại trên máy chủ.")
+                    IllegalStateException("Phiên nghe đã kết thúc (tệp nhạc đã được tự động dọn).")
                 )
             }
             val ready = metaSnap.child("ready").getValue(Boolean::class.java) ?: false
@@ -308,6 +311,88 @@ object SharedAudioCloudSync {
                 "Lỗi tải tệp nhạc: ${rawMsg.ifBlank { "lỗi mạng" }}"
             }
             Result.failure(IllegalStateException(friendly))
+        }
+    }
+
+    private fun recordUploadedAudio(context: Context, audioId: String) {
+        try {
+            context.applicationContext
+                .getSharedPreferences(UPLOADED_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(audioId, System.currentTimeMillis())
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun removeRecordedAudio(context: Context, audioId: String) {
+        try {
+            context.applicationContext
+                .getSharedPreferences(UPLOADED_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(audioId)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Xoá hẳn dữ liệu file nhạc trên Firebase RTDB (`shared_audio/$audioId`) và trong bộ nhớ đệm máy.
+     */
+    fun deleteSharedAudio(context: Context, rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!isSharedAudioUri(trimmed)) return
+        val appCtx = context.applicationContext
+        val audioId = audioIdFromUri(trimmed)
+        if (audioId.isBlank()) return
+
+        try {
+            val cacheFile = localCacheFile(appCtx, trimmed)
+            if (cacheFile.exists()) cacheFile.delete()
+            val tmpFile = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+            if (tmpFile.exists()) tmpFile.delete()
+        } catch (_: Exception) {
+        }
+
+        removeRecordedAudio(appCtx, audioId)
+
+        try {
+            getDatabase(appCtx)?.getReference("shared_audio/$audioId")?.removeValue()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Dọn dẹp dự phòng các tệp nhạc do chính thiết bị này tải lên trước đó nếu app từng bị đóng đột ngột.
+     * Chỉ xoá các ID lưu trong SharedPreferences cục bộ nên không tốn băng thông quét nhánh `shared_audio`.
+     */
+    fun cleanupExpiredOwnedUploads(context: Context, activeSharedAudioUrls: Set<String> = emptySet()) {
+        val appCtx = context.applicationContext
+        val activeIds = activeSharedAudioUrls
+            .filter { isSharedAudioUri(it) }
+            .map { audioIdFromUri(it) }
+            .toSet()
+        try {
+            val prefs = appCtx.getSharedPreferences(UPLOADED_PREFS, Context.MODE_PRIVATE)
+            val all = prefs.all
+            val now = System.currentTimeMillis()
+            val db = getDatabase(appCtx)
+            val editor = prefs.edit()
+            var changed = false
+            for ((audioId, tsAny) in all) {
+                if (audioId in activeIds) continue
+                val uploadedAt = (tsAny as? Long) ?: 0L
+                if (now - uploadedAt > EXPIRE_AFTER_MS) {
+                    try {
+                        db?.getReference("shared_audio/$audioId")?.removeValue()
+                    } catch (_: Exception) {
+                    }
+                    editor.remove(audioId)
+                    changed = true
+                }
+            }
+            if (changed) editor.apply()
+        } catch (_: Exception) {
         }
     }
 }

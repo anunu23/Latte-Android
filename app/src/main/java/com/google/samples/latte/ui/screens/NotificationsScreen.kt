@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -99,6 +101,7 @@ fun NotificationsScreen(
     currentUser: UserProfile,
     notifications: List<AppNotification>,
     allPosts: List<FeedPost>,
+    allUsers: List<UserProfile> = emptyList(),
     conversations: List<ChatConversation>,
     activeTrackVideoId: String?,
     isActiveTrackPlaying: Boolean,
@@ -109,7 +112,8 @@ fun NotificationsScreen(
     onOpenUserProfile: (UserProfile, Rect?) -> Unit,
     onToggleLike: (String) -> Unit,
     onDeletePost: (String) -> Unit = {},
-    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
+    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?, replyToUid: String?) -> Unit,
+    onDeleteComment: (postId: String, commentId: String) -> Unit = { _, _ -> },
     onShareToProfile: (post: FeedPost, caption: String) -> Unit,
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
@@ -346,7 +350,9 @@ fun NotificationsScreen(
                                         onOpenUserProfile(item.actor, avatarOrigin)
                                     }
                                 }
-                                NotificationType.COMMENT -> {
+                                NotificationType.COMMENT,
+                                NotificationType.COMMENT_REPLY,
+                                NotificationType.COMMENT_MENTION -> {
                                     if (item.targetPostId != null && allPosts.any { it.id == item.targetPostId }) {
                                         activeCommentPostId = item.targetPostId
                                     } else {
@@ -494,9 +500,14 @@ fun NotificationsScreen(
     if (commentTargetPost != null) {
         CommentsModalSheet(
             post = commentTargetPost,
+            currentUserUid = currentUser.uid,
+            allUsers = allUsers,
             onDismiss = { activeCommentPostId = null },
-            onSendComment = { text, parentCommentId, replyToName ->
-                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName)
+            onSendComment = { text, parentCommentId, replyToName, replyToUid ->
+                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName, replyToUid)
+            },
+            onDeleteComment = { commentId ->
+                onDeleteComment(commentTargetPost.id, commentId)
             }
         )
     }
@@ -570,6 +581,16 @@ private fun NotificationRoundedCard(
             badgeIcon = Icons.Rounded.ChatBubble
             badgeColor = Color(0xFF0B57D0)
             actionVerb = " đã bình luận về bài viết của bạn."
+        }
+        NotificationType.COMMENT_REPLY -> {
+            badgeIcon = Icons.AutoMirrored.Rounded.Reply
+            badgeColor = Color(0xFF0B57D0)
+            actionVerb = " đã trả lời bình luận của bạn."
+        }
+        NotificationType.COMMENT_MENTION -> {
+            badgeIcon = Icons.Rounded.AlternateEmail
+            badgeColor = Color(0xFF7C3AED)
+            actionVerb = " đã nhắc đến bạn trong một bình luận."
         }
         NotificationType.POST_SHARE -> {
             badgeIcon = Icons.Rounded.Repeat
@@ -664,7 +685,7 @@ private fun NotificationRoundedCard(
                     if (item.previewText.isNotBlank()) {
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = if (item.type == NotificationType.COMMENT) {
+                            text = if (item.type == NotificationType.COMMENT || item.type == NotificationType.COMMENT_REPLY || item.type == NotificationType.COMMENT_MENTION) {
                                 "\"${item.previewText}\""
                             } else {
                                 item.previewText

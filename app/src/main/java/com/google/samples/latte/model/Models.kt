@@ -23,6 +23,8 @@ enum class NotificationType {
     POST_LIKE,
     PHOTO_LIKE,
     COMMENT,
+    COMMENT_REPLY,
+    COMMENT_MENTION,
     POST_SHARE,
     FRIEND_REQUEST,
     FRIEND_ACCEPTED
@@ -41,6 +43,7 @@ data class AppNotification(
     val type: NotificationType = NotificationType.POST_LIKE,
     val actor: UserProfile = UserProfile(),
     val targetPostId: String? = null,
+    val targetCommentId: String? = null,
     val previewText: String = "",
     val previewImageUrl: String = "",
     val isRead: Boolean = false,
@@ -111,7 +114,9 @@ data class PostComment(
     val text: String = "",
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val parentCommentId: String? = null,
-    val replyToName: String? = null
+    val replyToName: String? = null,
+    val replyToUid: String? = null,
+    val mentionedUids: List<String> = emptyList()
 )
 
 @Serializable

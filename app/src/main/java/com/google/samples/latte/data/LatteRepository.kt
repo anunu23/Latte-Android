@@ -23,6 +23,7 @@ import com.google.samples.latte.model.PostComment
 import com.google.samples.latte.model.SyncPlaybackState
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.util.SearchUtils
+import com.google.samples.latte.util.SharedAudioCloudSync
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +79,7 @@ class LatteRepository(context: Context) {
 
     var onIncomingMessageListener: ((ChatConversation, ChatMessage) -> Unit)? = null
     var onIncomingActivityNotificationListener: ((AppNotification) -> Unit)? = null
+    var onRemovedActivityNotificationListener: ((String) -> Unit)? = null
     var onSyncErrorListener: ((String) -> Unit)? = null
 
     private var lastPermissionWarningMs: Long = 0L
@@ -231,6 +233,10 @@ class LatteRepository(context: Context) {
     private val seenMessageIds = mutableSetOf<String>()
     private var seededNotificationsLoaded = false
     private val seenNotificationIds = mutableSetOf<String>()
+    private var seededPostsLoaded = false
+    private var seededFriendshipsLoaded = false
+    private var previousMyFriends: Set<String> = emptySet()
+    private val commentNotifiedUids = mutableMapOf<String, Set<String>>()
 
     // Raw snapshots để rehydrate khi /users cập nhật tên/avatar mới
     private var lastPostsSnapshot: DataSnapshot? = null
@@ -619,6 +625,10 @@ class LatteRepository(context: Context) {
         seenMessageIds.clear()
         seededNotificationsLoaded = false
         seenNotificationIds.clear()
+        seededPostsLoaded = false
+        seededFriendshipsLoaded = false
+        previousMyFriends = emptySet()
+        commentNotifiedUids.clear()
         lastPostsSnapshot = null
         lastUserConvsSnapshot = null
         lastMessageSnapshots.clear()
@@ -687,6 +697,9 @@ class LatteRepository(context: Context) {
         knownUsersByUid[safeMe.uid] = safeMe
         _allUsers.value = listOf(safeMe)
         LocalStateStorage.saveCachedCloudProfile(appContext, safeMe)
+
+        // Dọn dẹp dự phòng các tệp nhạc do chính máy này tải lên trước đây nếu app từng bị đóng đột ngột
+        SharedAudioCloudSync.cleanupExpiredOwnedUploads(appContext)
 
         // Cập nhật trạng thái Online & tự chuyển Offline khi mất kết nối
         val connectedRef = database.getReference(".info/connected")
@@ -786,7 +799,12 @@ class LatteRepository(context: Context) {
                     }.toSet()
                     if (friends.isNotEmpty()) map[uid] = friends
                 }
+                val myFriends = map[user.uid].orEmpty()
+                val removedFriends = if (seededFriendshipsLoaded) previousMyFriends - myFriends else emptySet()
+                previousMyFriends = myFriends
+                seededFriendshipsLoaded = true
                 _friendshipsByUser.value = map
+                pruneStaleFriendNotifications(myFriends, removedFriends)
             }
 
             override fun onCancelled(error: DatabaseError) = Unit
@@ -903,6 +921,10 @@ class LatteRepository(context: Context) {
         seenMessageIds.clear()
         seededNotificationsLoaded = false
         seenNotificationIds.clear()
+        seededPostsLoaded = false
+        seededFriendshipsLoaded = false
+        previousMyFriends = emptySet()
+        commentNotifiedUids.clear()
     }
 
     private fun addTrackedListener(ref: DatabaseReference, listener: ValueEventListener) {
@@ -1198,6 +1220,13 @@ class LatteRepository(context: Context) {
                     fallbackUsername = c.child("authorUsername").getValue(String::class.java).orEmpty(),
                     fallbackAvatar = c.child("authorAvatarUrl").getValue(String::class.java).orEmpty()
                 )
+                val cMentionedUids = c.child("mentionedUids").children.mapNotNull { it.getValue(String::class.java) }
+                val cNotifiedUids = c.child("notifiedUids").children.mapNotNull { n ->
+                    if (n.getValue(Boolean::class.java) == true) n.key else null
+                }.toSet()
+                if (cNotifiedUids.isNotEmpty()) {
+                    commentNotifiedUids[cid] = cNotifiedUids
+                }
                 PostComment(
                     id = cid,
                     postId = id,
@@ -1205,7 +1234,9 @@ class LatteRepository(context: Context) {
                     text = c.child("text").getValue(String::class.java).orEmpty(),
                     createdAtEpochMs = (c.child("createdAtEpochMs").value as? Number)?.toLong() ?: 0L,
                     parentCommentId = c.child("parentCommentId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
-                    replyToName = c.child("replyToName").getValue(String::class.java)?.takeIf { it.isNotBlank() }
+                    replyToName = c.child("replyToName").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+                    replyToUid = c.child("replyToUid").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+                    mentionedUids = cMentionedUids
                 )
             }.sortedBy { it.createdAtEpochMs }
 
@@ -1237,6 +1268,8 @@ class LatteRepository(context: Context) {
             )
         }
         _posts.value = list.sortedByDescending { it.sharedAtEpochMs ?: it.createdAtEpochMs }
+        seededPostsLoaded = true
+        pruneStaleCommentNotifications()
     }
 
     private fun applyUserConversationsSnapshot(snapshot: DataSnapshot) {
@@ -1411,8 +1444,10 @@ class LatteRepository(context: Context) {
     private fun applyNotificationsSnapshot(snapshot: DataSnapshot, isInitialBatch: Boolean) {
         val list = mutableListOf<AppNotification>()
         val newlyArrived = mutableListOf<AppNotification>()
+        val currentIds = mutableSetOf<String>()
         for (child in snapshot.children) {
             val id = child.child("id").getValue(String::class.java) ?: child.key ?: continue
+            currentIds.add(id)
             val actorUid = child.child("actorUid").getValue(String::class.java).orEmpty()
             val actor = resolveUser(
                 uid = actorUid,
@@ -1429,6 +1464,7 @@ class LatteRepository(context: Context) {
                 type = type,
                 actor = actor,
                 targetPostId = child.child("targetPostId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
+                targetCommentId = child.child("targetCommentId").getValue(String::class.java)?.takeIf { it.isNotBlank() },
                 previewText = child.child("previewText").getValue(String::class.java).orEmpty(),
                 previewImageUrl = child.child("previewImageUrl").getValue(String::class.java).orEmpty(),
                 isRead = child.child("isRead").getValue(Boolean::class.java) ?: false,
@@ -1445,8 +1481,77 @@ class LatteRepository(context: Context) {
                 }
             }
         }
+        if (!isInitialBatch) {
+            val removedIds = seenNotificationIds - currentIds
+            if (removedIds.isNotEmpty()) {
+                seenNotificationIds.removeAll(removedIds)
+                removedIds.forEach { rId ->
+                    onRemovedActivityNotificationListener?.invoke(rId)
+                }
+            }
+        }
         _notifications.value = list.sortedByDescending { it.createdAtEpochMs }
         newlyArrived.forEach { onIncomingActivityNotificationListener?.invoke(it) }
+        if (seededFriendshipsLoaded) {
+            pruneStaleFriendNotifications(_friendshipsByUser.value[cloudUid].orEmpty(), emptySet())
+        }
+        if (seededPostsLoaded) {
+            pruneStaleCommentNotifications()
+        }
+    }
+
+    private fun pruneStaleFriendNotifications(myFriends: Set<String>, justRemovedFriends: Set<String>) {
+        if (!isCloudMode || cloudUid.isBlank()) return
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val staleIds = _notifications.value.filter { item ->
+            val isFriendAcceptedNotif = item.type == NotificationType.FRIEND_ACCEPTED ||
+                (item.type == NotificationType.FRIEND_REQUEST && item.requestState == FriendRequestState.ACCEPTED)
+            if (!isFriendAcceptedNotif) return@filter false
+            val actorUid = item.actor.uid
+            if (actorUid in myFriends) return@filter false
+            actorUid in justRemovedFriends || (now - item.createdAtEpochMs > 15_000L)
+        }.map { it.id }
+
+        if (staleIds.isNotEmpty()) {
+            val staleSet = staleIds.toSet()
+            _notifications.update { list -> list.filterNot { it.id in staleSet } }
+            staleIds.forEach { nId ->
+                onRemovedActivityNotificationListener?.invoke(nId)
+                try {
+                    db?.getReference("notifications/$cloudUid/$nId")?.removeValue()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun pruneStaleCommentNotifications() {
+        if (!isCloudMode || cloudUid.isBlank() || !seededPostsLoaded) return
+        val now = System.currentTimeMillis() + _serverClockOffsetMs.value
+        val postsById = _posts.value.associateBy { it.id }
+        val staleIds = _notifications.value.filter { item ->
+            val isCommentNotif = item.type == NotificationType.COMMENT ||
+                item.type == NotificationType.COMMENT_REPLY ||
+                item.type == NotificationType.COMMENT_MENTION
+            if (!isCommentNotif) return@filter false
+            val pId = item.targetPostId ?: return@filter false
+            val cId = item.targetCommentId ?: return@filter false
+            if (now - item.createdAtEpochMs < 10_000L) return@filter false
+            val post = postsById[pId]
+            post == null || post.comments.none { it.id == cId }
+        }.map { it.id }
+
+        if (staleIds.isNotEmpty()) {
+            val staleSet = staleIds.toSet()
+            _notifications.update { list -> list.filterNot { it.id in staleSet } }
+            staleIds.forEach { nId ->
+                onRemovedActivityNotificationListener?.invoke(nId)
+                try {
+                    db?.getReference("notifications/$cloudUid/$nId")?.removeValue()
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     // ================= FEED ACTIONS =================
@@ -1563,27 +1668,83 @@ class LatteRepository(context: Context) {
         }
     }
 
+    private fun commentNotifId(commentId: String, targetUid: String): String =
+        "notif_cmt_${safeKey(commentId)}_${safeKey(targetUid)}"
+
+    private fun friendRequestNotifId(senderUid: String): String =
+        "notif_friend_req_${safeKey(senderUid)}"
+
+    private fun friendAcceptedNotifId(accepterUid: String): String =
+        "notif_friend_acc_${safeKey(accepterUid)}"
+
     fun addComment(
         postId: String,
         author: UserProfile,
         text: String,
         parentCommentId: String? = null,
-        replyToName: String? = null
+        replyToName: String? = null,
+        replyToUid: String? = null
     ) {
         if (text.isBlank()) return
         val now = System.currentTimeMillis() + _serverClockOffsetMs.value
         val cmtId = "cmt_${now}_${UUID.randomUUID().toString().take(6)}"
         val safeAuthor = author.copy(email = "")
+        val trimmedText = text.trim()
+
+        // Tìm tất cả người dùng được gắn tag bằng @username trong nội dung bình luận
+        val mentionedUsernames = SearchUtils.extractMentionedUsernames(trimmedText)
+        val usersByUsername = knownUsersByUid.values
+            .filter { it.username.isNotBlank() }
+            .associateBy { SearchUtils.normalizeUsername(it.username) }
+        val mentionedUsers = mentionedUsernames
+            .mapNotNull { uname -> usersByUsername[uname] }
+            .filter { it.uid != safeAuthor.uid }
+            .distinctBy { it.uid }
+        val mentionedUids = mentionedUsers.map { it.uid }
+
+        val targetPost = _posts.value.find { it.id == postId }
+        val resolvedReplyToUid = replyToUid?.takeIf { it.isNotBlank() }
+            ?: if (!parentCommentId.isNullOrBlank() && !replyToName.isNullOrBlank()) {
+                targetPost?.comments
+                    ?.firstOrNull { it.author.displayName == replyToName }
+                    ?.author?.uid
+            } else {
+                null
+            }
+
         val comment = PostComment(
             id = cmtId,
             postId = postId,
             author = safeAuthor,
-            text = text.trim(),
+            text = trimmedText,
             createdAtEpochMs = now,
             parentCommentId = parentCommentId,
-            replyToName = replyToName
+            replyToName = replyToName,
+            replyToUid = resolvedReplyToUid,
+            mentionedUids = mentionedUids
         )
-        val targetPost = _posts.value.find { it.id == postId }
+
+        val ownerUid = targetPost?.sharedBy?.uid ?: targetPost?.author?.uid.orEmpty()
+        val notifiedSet = linkedSetOf<String>()
+        val notifPlan = mutableListOf<Pair<String, NotificationType>>()
+        // Ưu tiên: COMMENT_REPLY > COMMENT_MENTION > COMMENT (mỗi người tối đa 1 thông báo/bình luận)
+        if (!resolvedReplyToUid.isNullOrBlank() && resolvedReplyToUid != safeAuthor.uid) {
+            notifiedSet.add(resolvedReplyToUid)
+            notifPlan.add(resolvedReplyToUid to NotificationType.COMMENT_REPLY)
+        }
+        mentionedUids.forEach { mUid ->
+            if (mUid != safeAuthor.uid && notifiedSet.add(mUid)) {
+                notifPlan.add(mUid to NotificationType.COMMENT_MENTION)
+            }
+        }
+        if (ownerUid.isNotBlank() && ownerUid != safeAuthor.uid && notifiedSet.add(ownerUid)) {
+            notifPlan.add(ownerUid to NotificationType.COMMENT)
+        }
+
+        if (notifiedSet.isNotEmpty()) {
+            commentNotifiedUids[cmtId] = notifiedSet.toSet()
+        }
+
         _posts.update { current ->
             current.map { post ->
                 if (post.id == postId) post.copy(comments = post.comments + comment) else post
@@ -1602,11 +1763,15 @@ class LatteRepository(context: Context) {
                     "text" to comment.text,
                     "createdAtEpochMs" to now,
                     "parentCommentId" to (parentCommentId ?: ""),
-                    "replyToName" to (replyToName ?: "")
+                    "replyToName" to (replyToName ?: ""),
+                    "replyToUid" to (resolvedReplyToUid ?: ""),
+                    "mentionedUids" to mentionedUids,
+                    "notifiedUids" to notifiedSet.associateWith { true }
                 )
                 db?.getReference("posts/$postId/comments/$cmtId")
                     ?.setValue(map)
                     ?.addOnFailureListener { err ->
+                        commentNotifiedUids.remove(cmtId)
                         _posts.update { current ->
                             current.map { post ->
                                 if (post.id == postId) {
@@ -1617,18 +1782,18 @@ class LatteRepository(context: Context) {
                         reportSyncError("bình luận", err)
                     }
 
-                if (targetPost != null) {
-                    val ownerUid = targetPost.sharedBy?.uid ?: targetPost.author.uid
-                    if (ownerUid.isNotBlank() && ownerUid != safeAuthor.uid) {
-                        pushCloudActivityNotification(
-                            targetUid = ownerUid,
-                            type = NotificationType.COMMENT,
-                            actor = safeAuthor,
-                            targetPostId = postId,
-                            previewText = comment.text.take(80),
-                            previewImageUrl = publicAvatarOrBlank(targetPost.imageUrls.firstOrNull().orEmpty())
-                        )
-                    }
+                val previewImg = publicAvatarOrBlank(targetPost?.imageUrls?.firstOrNull().orEmpty())
+                notifPlan.forEach { (targetUid, notifType) ->
+                    pushCloudActivityNotification(
+                        targetUid = targetUid,
+                        type = notifType,
+                        actor = safeAuthor,
+                        targetPostId = postId,
+                        targetCommentId = cmtId,
+                        previewText = comment.text.take(80),
+                        previewImageUrl = previewImg,
+                        customId = commentNotifId(cmtId, targetUid)
+                    )
                 }
             } catch (e: Exception) {
                 reportSyncError("bình luận", e)
@@ -1638,6 +1803,89 @@ class LatteRepository(context: Context) {
         }
     }
 
+    fun deleteComment(postId: String, commentId: String, actorUid: String): Boolean {
+        val targetPost = _posts.value.find { it.id == postId } ?: return false
+        val targetComment = targetPost.comments.find { it.id == commentId } ?: return false
+        val postOwnerUid = targetPost.sharedBy?.uid ?: targetPost.author.uid
+        val canDelete = targetComment.author.uid == actorUid || postOwnerUid == actorUid
+        if (!canDelete) return false
+
+        // Nếu xoá bình luận cha thì xoá luôn các phản hồi con bên dưới (giống Facebook)
+        val commentsToDelete = targetPost.comments.filter {
+            it.id == commentId || it.parentCommentId == commentId
+        }
+        val deleteIds = commentsToDelete.map { it.id }.toSet()
+        val prevComments = targetPost.comments
+
+        _posts.update { current ->
+            current.map { post ->
+                if (post.id == postId) {
+                    post.copy(comments = post.comments.filterNot { it.id in deleteIds })
+                } else post
+            }
+        }
+
+        // Xoá các thông báo liên quan cục bộ (nếu có) và huỷ banner trên máy mình
+        val localRemovedNotifIds = _notifications.value
+            .filter { it.targetCommentId in deleteIds }
+            .map { it.id }
+        if (localRemovedNotifIds.isNotEmpty()) {
+            val localSet = localRemovedNotifIds.toSet()
+            _notifications.update { list -> list.filterNot { it.id in localSet } }
+            localRemovedNotifIds.forEach { onRemovedActivityNotificationListener?.invoke(it) }
+        }
+
+        if (isCloudMode) {
+            try {
+                // Xoá thông báo trả lời / gắn tag / bình luận của từng bình luận bị xoá trên tất cả máy người nhận
+                commentsToDelete.forEach { c ->
+                    val targets = buildSet {
+                        if (postOwnerUid.isNotBlank()) add(postOwnerUid)
+                        c.replyToUid?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        addAll(c.mentionedUids.filter { it.isNotBlank() })
+                        commentNotifiedUids.remove(c.id)?.let { addAll(it) }
+                    }
+                    targets.forEach { tUid ->
+                        db?.getReference("notifications/$tUid/${commentNotifId(c.id, tUid)}")
+                            ?.removeValue()
+                    }
+                }
+                localRemovedNotifIds.forEach { nId ->
+                    if (cloudUid.isNotBlank()) {
+                        db?.getReference("notifications/$cloudUid/$nId")?.removeValue()
+                    }
+                }
+
+                // Xoá các phản hồi con trước rồi mới xoá bình luận cha để khớp security rules
+                val childReplies = commentsToDelete.filter { it.id != commentId }
+                childReplies.forEach { reply ->
+                    db?.getReference("posts/$postId/comments/${reply.id}")?.removeValue()
+                }
+                db?.getReference("posts/$postId/comments/$commentId")
+                    ?.removeValue()
+                    ?.addOnFailureListener { err ->
+                        _posts.update { current ->
+                            current.map { post ->
+                                if (post.id == postId) post.copy(comments = prevComments) else post
+                            }
+                        }
+                        reportSyncError("xoá bình luận", err)
+                    }
+            } catch (e: Exception) {
+                _posts.update { current ->
+                    current.map { post ->
+                        if (post.id == postId) post.copy(comments = prevComments) else post
+                    }
+                }
+                reportSyncError("xoá bình luận", e)
+            }
+        } else {
+            commentsToDelete.forEach { commentNotifiedUids.remove(it.id) }
+            persistDemoIfNeeded()
+        }
+        return true
+    }
+
     fun deletePost(postId: String, currentUid: String): Boolean {
         val target = _posts.value.find { it.id == postId } ?: return false
         val isOwner = (target.sharedBy == null && target.author.uid == currentUid) ||
@@ -1645,10 +1893,39 @@ class LatteRepository(context: Context) {
         if (!isOwner) return false
 
         val previousList = _posts.value
+        val postOwnerUid = target.sharedBy?.uid ?: target.author.uid
         _posts.update { current -> current.filterNot { it.id == postId } }
+
+        val localRemovedNotifIds = _notifications.value
+            .filter { it.targetPostId == postId }
+            .map { it.id }
+        if (localRemovedNotifIds.isNotEmpty()) {
+            val localSet = localRemovedNotifIds.toSet()
+            _notifications.update { list -> list.filterNot { it.id in localSet } }
+            localRemovedNotifIds.forEach { onRemovedActivityNotificationListener?.invoke(it) }
+        }
 
         if (isCloudMode) {
             try {
+                // Dọn thông báo bình luận / gắn tag / trả lời gắn với bài viết bị xoá
+                target.comments.forEach { c ->
+                    val targets = buildSet {
+                        if (postOwnerUid.isNotBlank()) add(postOwnerUid)
+                        c.replyToUid?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        addAll(c.mentionedUids.filter { it.isNotBlank() })
+                        commentNotifiedUids.remove(c.id)?.let { addAll(it) }
+                    }
+                    targets.forEach { tUid ->
+                        db?.getReference("notifications/$tUid/${commentNotifId(c.id, tUid)}")
+                            ?.removeValue()
+                    }
+                }
+                localRemovedNotifIds.forEach { nId ->
+                    if (cloudUid.isNotBlank()) {
+                        db?.getReference("notifications/$cloudUid/$nId")?.removeValue()
+                    }
+                }
+
                 db?.getReference("posts/$postId")
                     ?.removeValue()
                     ?.addOnFailureListener { err ->
@@ -1972,7 +2249,8 @@ class LatteRepository(context: Context) {
                     actor = safeMe,
                     targetPostId = null,
                     previewText = if (safeMe.username.isNotBlank()) "@${safeMe.username}" else safeMe.bio,
-                    previewImageUrl = ""
+                    previewImageUrl = "",
+                    customId = friendRequestNotifId(safeMe.uid)
                 )
             } catch (e: Exception) {
                 reportSyncError("gửi lời mời kết bạn", e)
@@ -1997,6 +2275,7 @@ class LatteRepository(context: Context) {
             try {
                 db?.getReference("outgoing_friend_requests/$senderUid/$receiverUid")?.removeValue()
                 db?.getReference("friend_requests/$receiverUid/$senderUid")?.removeValue()
+                db?.getReference("notifications/$receiverUid/${friendRequestNotifId(senderUid)}")?.removeValue()
             } catch (_: Exception) {
             }
         } else {
@@ -2093,7 +2372,8 @@ class LatteRepository(context: Context) {
                     actor = safeMe,
                     targetPostId = null,
                     previewText = "Hai bạn đã trở thành bạn bè",
-                    previewImageUrl = ""
+                    previewImageUrl = "",
+                    customId = friendAcceptedNotifId(safeMe.uid)
                 )
             } catch (e: Exception) {
                 reportSyncError("chấp nhận kết bạn", e)
@@ -2145,10 +2425,37 @@ class LatteRepository(context: Context) {
             mutable[targetUid] = mutable[targetUid].orEmpty() - currentUid
             mutable
         }
+
+        // Xoá các thông báo chấp nhận kết bạn / lời mời kết bạn giữa 2 người
+        val matchingOwnNotifIds = _notifications.value
+            .filter { item ->
+                item.actor.uid == targetUid &&
+                    (item.type == NotificationType.FRIEND_ACCEPTED || item.type == NotificationType.FRIEND_REQUEST)
+            }
+            .map { it.id }
+        if (matchingOwnNotifIds.isNotEmpty()) {
+            val ownSet = matchingOwnNotifIds.toSet()
+            _notifications.update { list -> list.filterNot { it.id in ownSet } }
+            matchingOwnNotifIds.forEach { nId ->
+                onRemovedActivityNotificationListener?.invoke(nId)
+            }
+        }
+
         if (isCloudMode) {
             try {
                 db?.getReference("friendships/$currentUid/$targetUid")?.removeValue()
                 db?.getReference("friendships/$targetUid/$currentUid")?.removeValue()
+
+                // Xoá theo ID cố định ở cả 2 bên (không cần quyền đọc thông báo của đối phương)
+                db?.getReference("notifications/$targetUid/${friendAcceptedNotifId(currentUid)}")?.removeValue()
+                db?.getReference("notifications/$targetUid/${friendRequestNotifId(currentUid)}")?.removeValue()
+                db?.getReference("notifications/$currentUid/${friendAcceptedNotifId(targetUid)}")?.removeValue()
+                db?.getReference("notifications/$currentUid/${friendRequestNotifId(targetUid)}")?.removeValue()
+
+                // Xoá thêm mọi thông báo cũ dạng ID ngẫu nhiên trong hộp thư của chính mình
+                matchingOwnNotifIds.forEach { nId ->
+                    db?.getReference("notifications/$currentUid/$nId")?.removeValue()
+                }
             } catch (_: Exception) {
             }
         } else {
@@ -2208,11 +2515,14 @@ class LatteRepository(context: Context) {
         actor: UserProfile,
         targetPostId: String?,
         previewText: String,
-        previewImageUrl: String
+        previewImageUrl: String,
+        targetCommentId: String? = null,
+        customId: String? = null
     ) {
         if (!isCloudMode || targetUid.isBlank() || targetUid == actor.uid) return
         val now = System.currentTimeMillis() + _serverClockOffsetMs.value
-        val id = "notif_${now}_${UUID.randomUUID().toString().take(6)}"
+        val id = customId?.takeIf { it.isNotBlank() }
+            ?: "notif_${now}_${UUID.randomUUID().toString().take(6)}"
         val safeActor = actor.copy(email = "")
         val map = mapOf(
             "id" to id,
@@ -2222,6 +2532,7 @@ class LatteRepository(context: Context) {
             "actorUsername" to safeActor.username,
             "actorAvatarUrl" to publicAvatarOrBlank(safeActor.avatarUrl),
             "targetPostId" to (targetPostId ?: ""),
+            "targetCommentId" to (targetCommentId ?: ""),
             "previewText" to previewText.trim(),
             "previewImageUrl" to previewImageUrl,
             "isRead" to false,
@@ -2526,6 +2837,12 @@ class LatteRepository(context: Context) {
             }
         }
 
+        target.attachedTrack?.let { oldTrack ->
+            if (SharedAudioCloudSync.isSharedAudioUri(oldTrack.originalUrl)) {
+                SharedAudioCloudSync.deleteSharedAudio(appContext, oldTrack.originalUrl)
+            }
+        }
+
         if (isCloudMode) {
             try {
                 val database = db ?: return true
@@ -2798,6 +3115,14 @@ class LatteRepository(context: Context) {
         val safeActor = actor.copy(email = "")
         if (isCloudMode) ensureSyncRoomListener(roomId)
 
+        val previousTrack = _syncRooms.value[roomId]?.currentTrack
+        if (previousTrack != null &&
+            SharedAudioCloudSync.isSharedAudioUri(previousTrack.originalUrl) &&
+            previousTrack.originalUrl != track.originalUrl
+        ) {
+            SharedAudioCloudSync.deleteSharedAudio(appContext, previousTrack.originalUrl)
+        }
+
         _syncRooms.update { rooms ->
             val existing = rooms[roomId]
             val nextState = SyncPlaybackState(
@@ -2846,6 +3171,9 @@ class LatteRepository(context: Context) {
         }
         syncRoomToBoxId.entries.removeAll { it.value == boxId }
         removed?.let { box ->
+            if (SharedAudioCloudSync.isSharedAudioUri(box.track.originalUrl)) {
+                SharedAudioCloudSync.deleteSharedAudio(appContext, box.track.originalUrl)
+            }
             _syncRooms.update { rooms -> rooms - box.syncRoomId }
             if (hasFirebase && isCloudMode) {
                 try {
@@ -2879,6 +3207,13 @@ class LatteRepository(context: Context) {
             if (clearedState != null) rooms + (roomId to clearedState) else rooms
         }
         _activeSyncRoomId.value = null
+
+        // Kết thúc phiên nghe -> xoá hẳn tệp nhạc tạm trên Firebase RTDB và bộ nhớ đệm máy
+        existing?.currentTrack?.let { activeTrack ->
+            if (SharedAudioCloudSync.isSharedAudioUri(activeTrack.originalUrl)) {
+                SharedAudioCloudSync.deleteSharedAudio(appContext, activeTrack.originalUrl)
+            }
+        }
 
         if (isCloudMode && clearedState != null) {
             pushRoomToFirebaseIfConfigured(clearedState)
@@ -3174,14 +3509,22 @@ class LatteRepository(context: Context) {
     fun changeBoxTrack(boxId: String, newTrack: MusicTrack, actor: UserProfile) {
         var syncId: String? = null
         var label = ""
+        var prevTrackUrl = ""
         _listeningBoxes.update { list ->
             list.map { box ->
                 if (box.id == boxId) {
                     syncId = box.syncRoomId
                     label = "Ô nghe nhạc • ${box.host.displayName}"
+                    prevTrackUrl = box.track.originalUrl
                     box.copy(track = newTrack)
                 } else box
             }
+        }
+        if (prevTrackUrl.isNotBlank() &&
+            SharedAudioCloudSync.isSharedAudioUri(prevTrackUrl) &&
+            prevTrackUrl != newTrack.originalUrl
+        ) {
+            SharedAudioCloudSync.deleteSharedAudio(appContext, prevTrackUrl)
         }
         if (isCloudMode) {
             try {

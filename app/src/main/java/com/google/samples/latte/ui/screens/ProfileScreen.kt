@@ -121,6 +121,7 @@ fun ProfileScreen(
     profileUser: UserProfile,
     currentUser: UserProfile,
     allPosts: List<FeedPost>,
+    allUsers: List<UserProfile> = emptyList(),
     conversations: List<ChatConversation>,
     friendsList: List<UserProfile> = emptyList(),
     friendshipStatus: FriendshipStatus = FriendshipStatus.NONE,
@@ -149,7 +150,8 @@ fun ProfileScreen(
     onCheckUsernameAvailability: suspend (String) -> Result<Boolean> = { Result.success(true) },
     onToggleLike: (String) -> Unit,
     onDeletePost: (String) -> Unit = {},
-    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
+    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?, replyToUid: String?) -> Unit,
+    onDeleteComment: (postId: String, commentId: String) -> Unit = { _, _ -> },
     onShareToProfile: (post: FeedPost, caption: String) -> Unit,
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
@@ -1095,9 +1097,14 @@ fun ProfileScreen(
     if (commentTargetPost != null) {
         CommentsModalSheet(
             post = commentTargetPost,
+            currentUserUid = currentUser.uid,
+            allUsers = allUsers,
             onDismiss = { activeCommentPostId = null },
-            onSendComment = { text, parentCommentId, replyToName ->
-                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName)
+            onSendComment = { text, parentCommentId, replyToName, replyToUid ->
+                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName, replyToUid)
+            },
+            onDeleteComment = { commentId ->
+                onDeleteComment(commentTargetPost.id, commentId)
             }
         )
     }

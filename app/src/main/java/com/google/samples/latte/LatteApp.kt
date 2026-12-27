@@ -82,6 +82,10 @@ class LatteApp : Application(), ImageLoaderFactory {
             }
         }
 
+        repository.onRemovedActivityNotificationListener = { removedNotifId ->
+            ActivityNotificationHelper.cancelNotification(this, removedNotifId)
+        }
+
         repository.onIncomingActivityNotificationListener = { item ->
             val selfUser = authRepository.currentUser.value ?: UserProfile(
                 uid = "me_local",

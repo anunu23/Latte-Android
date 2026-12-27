@@ -835,12 +835,18 @@ fun LatteAppRoot(
                             FeedScreen(
                                 currentUser = loggedInUser,
                                 posts = posts,
+                                allUsers = allUsers,
                                 conversations = conversations,
                                 isResolvingLink = isResolvingLink,
                                 onCreatePost = { text, imgs, yt -> vm.publishPost(text, imgs, yt) },
                                 onToggleLike = { postId -> vm.toggleLike(postId) },
                                 onDeletePost = { postId -> vm.deletePost(postId) },
-                                onAddComment = { postId, text, parentId, replyTo -> vm.commentOnPost(postId, text, parentId, replyTo) },
+                                onAddComment = { postId, text, parentId, replyTo, replyToUid ->
+                                    vm.commentOnPost(postId, text, parentId, replyTo, replyToUid)
+                                },
+                                onDeleteComment = { postId, commentId ->
+                                    vm.deleteComment(postId, commentId)
+                                },
                                 onShareToProfile = { post, caption ->
                                     vm.sharePostToProfile(post, caption)
                                 },
@@ -1049,6 +1055,7 @@ fun LatteAppRoot(
                                 currentUser = loggedInUser,
                                 notifications = notifications,
                                 allPosts = posts,
+                                allUsers = allUsers,
                                 conversations = conversations,
                                 activeTrackVideoId = activeSyncState?.currentTrack?.videoId,
                                 isActiveTrackPlaying = activeSyncState?.isPlaying == true,
@@ -1075,8 +1082,11 @@ fun LatteAppRoot(
                                 onOpenUserProfile = { user, origin -> openProfile(user, origin) },
                                 onToggleLike = { postId -> vm.toggleLike(postId) },
                                 onDeletePost = { postId -> vm.deletePost(postId) },
-                                onAddComment = { postId, text, parentId, replyTo ->
-                                    vm.commentOnPost(postId, text, parentId, replyTo)
+                                onAddComment = { postId, text, parentId, replyTo, replyToUid ->
+                                    vm.commentOnPost(postId, text, parentId, replyTo, replyToUid)
+                                },
+                                onDeleteComment = { postId, commentId ->
+                                    vm.deleteComment(postId, commentId)
                                 },
                                 onShareToProfile = { post, caption ->
                                     vm.sharePostToProfile(post, caption)
@@ -1278,6 +1288,7 @@ fun LatteAppRoot(
                         profileUser = activeProfileUser,
                         currentUser = loggedInUser,
                         allPosts = posts,
+                        allUsers = allUsers,
                         conversations = conversations,
                         friendsList = activeProfileFriends,
                         friendshipStatus = activeFriendshipStatus,
@@ -1314,8 +1325,11 @@ fun LatteAppRoot(
                         onCheckUsernameAvailability = { vm.checkUsernameAvailability(it) },
                         onToggleLike = { postId -> vm.toggleLike(postId) },
                         onDeletePost = { postId -> vm.deletePost(postId) },
-                        onAddComment = { postId, text, parentId, replyTo ->
-                            vm.commentOnPost(postId, text, parentId, replyTo)
+                        onAddComment = { postId, text, parentId, replyTo, replyToUid ->
+                            vm.commentOnPost(postId, text, parentId, replyTo, replyToUid)
+                        },
+                        onDeleteComment = { postId, commentId ->
+                            vm.deleteComment(postId, commentId)
                         },
                         onShareToProfile = { post, caption ->
                             vm.sharePostToProfile(post, caption)
@@ -1385,28 +1399,6 @@ fun LatteAppRoot(
                     darkThemeOverride = darkOverride,
                     onToggleNotifications = { enabled -> vm.toggleNotifications(enabled) },
                     onToggleDynamicColor = { vm.toggleDynamicColor(it) },
-                    onTestIncomingNotification = {
-                        showSettingsSheet = false
-                        if (!notificationsEnabled) {
-                            vm.showMessage("Bạn đang tắt Thông báo tin nhắn — hãy bật lại trong Cài đặt để thử!")
-                        } else if (!MessageNotificationHelper.hasNotificationPermission(context)) {
-                            vm.showMessage("Bạn hãy cấp quyền Thông báo cho Latte trong Cài đặt ứng dụng để thấy banner!")
-                        } else {
-                            vm.showMessage("Tin nhắn mẫu sẽ đến sau 3 giây — bạn có thể về màn hình chính để thử!")
-                            vm.scheduleDemoIncomingNotification(3000L)
-                        }
-                    },
-                    onTestActivityNotification = {
-                        showSettingsSheet = false
-                        if (!notificationsEnabled) {
-                            vm.showMessage("Bạn đang tắt Thông báo — hãy bật lại trong Cài đặt để thử!")
-                        } else if (!ActivityNotificationHelper.hasNotificationPermission(context)) {
-                            vm.showMessage("Bạn hãy cấp quyền Thông báo cho Latte trong Cài đặt ứng dụng để thấy banner!")
-                        } else {
-                            vm.showMessage("Thông báo hoạt động mẫu sẽ đến sau 3 giây — bạn có thể về màn hình chính để thử!")
-                            vm.scheduleDemoActivityNotification(3000L)
-                        }
-                    },
                     onChangeDarkTheme = { vm.setDarkThemeOverride(it) },
                     onSignOut = {
                         showSettingsSheet = false

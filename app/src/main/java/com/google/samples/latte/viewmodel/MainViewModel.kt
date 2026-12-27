@@ -14,7 +14,6 @@ import com.google.samples.latte.model.FeedPost
 import com.google.samples.latte.model.ListeningBox
 import com.google.samples.latte.model.MessageType
 import com.google.samples.latte.model.MusicTrack
-import com.google.samples.latte.model.NotificationType
 import com.google.samples.latte.model.UserProfile
 import com.google.samples.latte.util.AudioFileResolver
 import com.google.samples.latte.util.DisplayRefreshRateManager
@@ -501,10 +500,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         postId: String,
         text: String,
         parentCommentId: String? = null,
-        replyToName: String? = null
+        replyToName: String? = null,
+        replyToUid: String? = null
     ) {
         val user = currentUser.value ?: return
-        repository.addComment(postId, user, text, parentCommentId, replyToName)
+        repository.addComment(postId, user, text, parentCommentId, replyToName, replyToUid)
+    }
+
+    fun deleteComment(postId: String, commentId: String) {
+        val user = currentUser.value ?: return
+        if (repository.deleteComment(postId, commentId, user.uid)) {
+            _snackbarMessage.value = "Đã xoá bình luận"
+        }
     }
 
     fun deletePost(postId: String) {
@@ -767,102 +774,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarMessage.value = "Đã đổi nhạc đồng bộ: ${track.title}"
             }.onFailure {
                 _snackbarMessage.value = "Link YouTube / YT Music không hợp lệ"
-            }
-        }
-    }
-
-    private var demoIncomingCursor = 0
-    private var demoActivityCursor = 0
-
-    fun scheduleDemoActivityNotification(delayMs: Long = 3000L) {
-        viewModelScope.launch {
-            delay(delayMs)
-            val me = currentUser.value ?: return@launch
-            val sampleUsers = repository.getAllSampleUsers().filter { it.uid != me.uid }
-            if (sampleUsers.isEmpty()) return@launch
-            val samplePost = repository.posts.value.firstOrNull { it.imageUrls.isNotEmpty() }
-                ?: repository.posts.value.firstOrNull()
-            val sampleImage = samplePost?.imageUrls?.firstOrNull()
-                ?: "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=900"
-
-            val step = demoActivityCursor % 5
-            demoActivityCursor++
-
-            val actor = sampleUsers[step % sampleUsers.size]
-            when (step) {
-                0 -> {
-                    if (actor.uid !in repository.friendshipsByUser.value[me.uid].orEmpty()) {
-                        repository.receiveFriendRequest(fromUser = actor, toUser = me)
-                    } else {
-                        repository.pushActivityNotification(
-                            type = NotificationType.POST_LIKE,
-                            actor = actor,
-                            targetPostId = samplePost?.id,
-                            previewText = samplePost?.text?.take(70).orEmpty(),
-                            previewImageUrl = sampleImage
-                        )
-                    }
-                }
-                1 -> repository.pushActivityNotification(
-                    type = NotificationType.POST_LIKE,
-                    actor = actor,
-                    targetPostId = samplePost?.id,
-                    previewText = samplePost?.text?.take(70).orEmpty(),
-                    previewImageUrl = sampleImage
-                )
-                2 -> repository.pushActivityNotification(
-                    type = NotificationType.PHOTO_LIKE,
-                    actor = actor,
-                    targetPostId = samplePost?.id,
-                    previewText = "Ảnh nổi bật trong album của bạn",
-                    previewImageUrl = sampleImage
-                )
-                3 -> repository.pushActivityNotification(
-                    type = NotificationType.COMMENT,
-                    actor = actor,
-                    targetPostId = samplePost?.id,
-                    previewText = "Bài nhạc này nghe chill cực kỳ luôn cậu ơi! 🎧",
-                    previewImageUrl = sampleImage
-                )
-                else -> repository.pushActivityNotification(
-                    type = NotificationType.POST_SHARE,
-                    actor = actor,
-                    targetPostId = samplePost?.id,
-                    previewText = samplePost?.text?.take(70).orEmpty(),
-                    previewImageUrl = sampleImage
-                )
-            }
-        }
-    }
-
-    fun scheduleDemoIncomingNotification(delayMs: Long = 3000L) {
-        viewModelScope.launch {
-            delay(delayMs)
-            val conversations = repository.conversations.value
-            val targetConv = conversations.firstOrNull { it.id != latteApp.visibleConversationId }
-                ?: conversations.firstOrNull()
-                ?: return@launch
-
-            val sampleStep = demoIncomingCursor % 2
-            demoIncomingCursor++
-
-            if (sampleStep == 0) {
-                repository.receiveIncomingMessage(
-                    conversationId = targetConv.id,
-                    sender = targetConv.partner,
-                    type = MessageType.TEXT,
-                    text = "Ê cậu ơi, tối nay rảnh không? Vào Latte nghe nhạc chung nhé! 🎧",
-                    suppressUnread = latteApp.isAppInForeground && latteApp.visibleConversationId == targetConv.id
-                )
-            } else {
-                repository.receiveIncomingMessage(
-                    conversationId = targetConv.id,
-                    sender = targetConv.partner,
-                    type = MessageType.IMAGE,
-                    text = "Vừa chụp góc cà phê này đẹp quá, bấm vào xem thử đi!",
-                    mediaUrl = "https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=1080",
-                    suppressUnread = latteApp.isAppInForeground && latteApp.visibleConversationId == targetConv.id
-                )
             }
         }
     }

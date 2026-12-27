@@ -48,8 +48,6 @@ fun ProfileSettingsSheet(
     onToggleNotifications: (Boolean) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onChangeDarkTheme: (Boolean?) -> Unit,
-    onTestIncomingNotification: () -> Unit = {},
-    onTestActivityNotification: () -> Unit = {},
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -219,26 +217,6 @@ fun ProfileSettingsSheet(
             }
 
             HorizontalDivider()
-
-            FilledTonalButton(
-                onClick = onTestIncomingNotification,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.NotificationsActive, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Thử thông báo tin nhắn mới (sau 3 giây)")
-            }
-
-            FilledTonalButton(
-                onClick = onTestActivityNotification,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.Notifications, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Thử thông báo hoạt động mới (sau 3 giây)")
-            }
 
             FilledTonalButton(
                 onClick = onSignOut,

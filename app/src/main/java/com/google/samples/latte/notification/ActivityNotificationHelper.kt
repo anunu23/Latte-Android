@@ -94,6 +94,14 @@ object ActivityNotificationHelper {
             val snippet = item.previewText.trim()
             if (snippet.isNotEmpty()) "đã bình luận: \"$snippet\"" else "đã bình luận về bài viết của bạn."
         }
+        NotificationType.COMMENT_REPLY -> {
+            val snippet = item.previewText.trim()
+            if (snippet.isNotEmpty()) "đã trả lời bình luận của bạn: \"$snippet\"" else "đã trả lời bình luận của bạn."
+        }
+        NotificationType.COMMENT_MENTION -> {
+            val snippet = item.previewText.trim()
+            if (snippet.isNotEmpty()) "đã nhắc đến bạn trong bình luận: \"$snippet\"" else "đã nhắc đến bạn trong một bình luận."
+        }
         NotificationType.POST_SHARE -> "đã chia sẻ bài viết của bạn."
         NotificationType.FRIEND_REQUEST -> "đã gửi lời mời kết bạn cho bạn."
         NotificationType.FRIEND_ACCEPTED -> "đã chấp nhận lời mời kết bạn."
@@ -152,7 +160,10 @@ object ActivityNotificationHelper {
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText(
-                        if (item.type != NotificationType.COMMENT && item.previewText.isNotBlank()) {
+                        val isCommentStyle = item.type == NotificationType.COMMENT ||
+                            item.type == NotificationType.COMMENT_REPLY ||
+                            item.type == NotificationType.COMMENT_MENTION
+                        if (!isCommentStyle && item.previewText.isNotBlank()) {
                             "$bodyText\n\"${item.previewText.trim()}\""
                         } else {
                             bodyText

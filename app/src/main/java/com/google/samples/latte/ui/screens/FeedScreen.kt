@@ -122,6 +122,7 @@ import com.google.samples.latte.ui.components.ImageViewerDialog
 import com.google.samples.latte.ui.components.LattePullToRefreshBox
 import com.google.samples.latte.ui.components.ViewerImageItem
 import com.google.samples.latte.ui.components.UserAvatar
+import com.google.samples.latte.util.SearchUtils
 import com.google.samples.latte.util.TimeFormatters
 import kotlinx.coroutines.launch
 
@@ -130,12 +131,14 @@ import kotlinx.coroutines.launch
 fun FeedScreen(
     currentUser: UserProfile,
     posts: List<FeedPost>,
+    allUsers: List<UserProfile> = emptyList(),
     conversations: List<ChatConversation>,
     isResolvingLink: Boolean,
     onCreatePost: (text: String, images: List<String>, youtubeUrl: String) -> Unit,
     onToggleLike: (String) -> Unit,
     onDeletePost: (String) -> Unit = {},
-    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?) -> Unit,
+    onAddComment: (postId: String, commentText: String, parentCommentId: String?, replyToName: String?, replyToUid: String?) -> Unit,
+    onDeleteComment: (postId: String, commentId: String) -> Unit = { _, _ -> },
     onShareToProfile: (post: FeedPost, caption: String) -> Unit = { _, _ -> },
     onShareToChat: (postId: String, conv: ChatConversation, summary: String, track: MusicTrack?) -> Unit,
     onIncrementExternalShare: (String) -> Unit,
@@ -346,9 +349,14 @@ fun FeedScreen(
     if (commentTargetPost != null) {
         CommentsModalSheet(
             post = commentTargetPost,
+            currentUserUid = currentUser.uid,
+            allUsers = allUsers,
             onDismiss = { activeCommentPostId = null },
-            onSendComment = { text, parentCommentId, replyToName ->
-                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName)
+            onSendComment = { text, parentCommentId, replyToName, replyToUid ->
+                onAddComment(commentTargetPost.id, text, parentCommentId, replyToName, replyToUid)
+            },
+            onDeleteComment = { commentId ->
+                onDeleteComment(commentTargetPost.id, commentId)
             }
         )
     }
@@ -1119,27 +1127,55 @@ private data class CommentThreadRow(
 
 private data class ReplyTarget(
     val rootParentId: String,
-    val displayName: String
+    val displayName: String,
+    val uid: String
 )
+
+private val commentMentionPattern = Regex("(?<![a-zA-Z0-9_])@([a-zA-Z0-9_]{3,24})")
+private val trailingMentionQueryPattern = Regex("(?:^|\\s)@([a-zA-Z0-9_]{0,24})$")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CommentsModalSheet(
     post: FeedPost,
     onDismiss: () -> Unit,
-    onSendComment: (text: String, parentCommentId: String?, replyToName: String?) -> Unit
+    onSendComment: (text: String, parentCommentId: String?, replyToName: String?, replyToUid: String?) -> Unit,
+    currentUserUid: String = "",
+    allUsers: List<UserProfile> = emptyList(),
+    onDeleteComment: (commentId: String) -> Unit = {}
 ) {
     val configuration = LocalConfiguration.current
-    val halfScreenHeight = (configuration.screenHeightDp * 0.5f).dp
+    val halfScreenHeight = (configuration.screenHeightDp * 0.58f).dp
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val haptics = LocalHapticFeedback.current
+    val postOwnerUid = post.sharedBy?.uid ?: post.author.uid
 
     var commentInput by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<ReplyTarget?>(null) }
+    var deleteTargetComment by remember { mutableStateOf<PostComment?>(null) }
     var pendingScrollParentId by remember { mutableStateOf<String?>(null) }
     var shouldScrollToBottom by remember { mutableStateOf(false) }
+
+    // Gợi ý gắn tag @username khi người dùng gõ @ trong ô bình luận
+    val mentionQuery = remember(commentInput) {
+        trailingMentionQueryPattern.find(commentInput)?.groupValues?.get(1)
+    }
+    val mentionSuggestions = remember(mentionQuery, allUsers, currentUserUid) {
+        if (mentionQuery == null) {
+            emptyList()
+        } else {
+            allUsers
+                .filter { it.uid != currentUserUid && it.username.isNotBlank() }
+                .filter { u ->
+                    mentionQuery.isBlank() ||
+                        SearchUtils.matchesQuery(u.username, mentionQuery) ||
+                        SearchUtils.matchesQuery(u.displayName, mentionQuery)
+                }
+                .take(4)
+        }
+    }
 
     // Gom nhóm bình luận cha và các phản hồi lồng bên dưới theo cấu trúc luồng 1 cấp gọn gàng
     val threadRows = remember(post.comments) {
@@ -1238,19 +1274,25 @@ internal fun CommentsModalSheet(
                         key = { it.comment.id },
                         contentType = { if (it.isReply) "reply" else "comment" }
                     ) { row ->
+                        val canDeleteThisComment = currentUserUid.isNotBlank() && (
+                            row.comment.author.uid == currentUserUid || postOwnerUid == currentUserUid
+                            )
                         CommentThreadItem(
                             row = row,
+                            canDelete = canDeleteThisComment,
                             onReplyClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 replyTarget = ReplyTarget(
                                     rootParentId = row.rootParentId,
-                                    displayName = row.comment.author.displayName
+                                    displayName = row.comment.author.displayName,
+                                    uid = row.comment.author.uid
                                 )
                                 try {
                                     focusRequester.requestFocus()
                                 } catch (_: Exception) {
                                 }
                             },
+                            onDeleteClick = { deleteTargetComment = row.comment },
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -1307,6 +1349,63 @@ internal fun CommentsModalSheet(
                 }
             }
 
+            AnimatedVisibility(
+                visible = mentionSuggestions.isNotEmpty(),
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        mentionSuggestions.forEachIndexed { idx, suggestedUser ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val match = trailingMentionQueryPattern.find(commentInput)
+                                        commentInput = if (match != null) {
+                                            val prefix = commentInput.substring(0, match.range.first)
+                                            val spacer = if (match.value.startsWith(" ")) " " else ""
+                                            "$prefix$spacer@${suggestedUser.username} "
+                                        } else {
+                                            "${commentInput.trimEnd()} @${suggestedUser.username} "
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                UserAvatar(user = suggestedUser, size = 26.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = suggestedUser.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "@${suggestedUser.username}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (idx < mentionSuggestions.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1318,7 +1417,8 @@ internal fun CommentsModalSheet(
                     onValueChange = { commentInput = it },
                     placeholder = {
                         Text(
-                            text = replyTarget?.let { "Trả lời ${it.displayName}..." } ?: "Viết bình luận...",
+                            text = replyTarget?.let { "Trả lời ${it.displayName}... (gõ @ để gắn tag)" }
+                                ?: "Viết bình luận... (gõ @ để gắn tag)",
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1339,7 +1439,8 @@ internal fun CommentsModalSheet(
                         onSendComment(
                             trimmed,
                             target?.rootParentId,
-                            target?.displayName
+                            target?.displayName,
+                            target?.uid
                         )
                         commentInput = ""
                         replyTarget = null
@@ -1362,16 +1463,61 @@ internal fun CommentsModalSheet(
             }
         }
     }
+
+    deleteTargetComment?.let { target ->
+        val replyCount = post.comments.count { it.parentCommentId == target.id }
+        ExpressiveZoomAlertDialog(
+            title = "Xoá bình luận?",
+            text = if (replyCount > 0) {
+                "Bình luận này và $replyCount phản hồi bên dưới sẽ bị xoá vĩnh viễn cùng các thông báo nhắc đến liên quan."
+            } else {
+                "Bình luận này sẽ bị xoá vĩnh viễn cùng các thông báo nhắc đến / trả lời liên quan."
+            },
+            confirmText = "Xoá",
+            confirmColor = MaterialTheme.colorScheme.error,
+            onConfirm = { onDeleteComment(target.id) },
+            onDismiss = { deleteTargetComment = null }
+        )
+    }
 }
 
 @Composable
 private fun CommentThreadItem(
     row: CommentThreadRow,
+    canDelete: Boolean = false,
     onReplyClick: () -> Unit,
+    onDeleteClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val comment = row.comment
     val isReply = row.isReply
+    val mentionColor = MaterialTheme.colorScheme.primary
+    var showCommentMenu by remember(comment.id) { mutableStateOf(false) }
+
+    val formattedBody = remember(comment.text, comment.replyToName, mentionColor) {
+        buildAnnotatedString {
+            val replyName = comment.replyToName?.takeIf { it.isNotBlank() }
+            if (replyName != null && !comment.text.trimStart().startsWith("@")) {
+                withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) {
+                    append("@$replyName ")
+                }
+            }
+            val body = comment.text
+            var cursor = 0
+            commentMentionPattern.findAll(body).forEach { match ->
+                if (match.range.first > cursor) {
+                    append(body.substring(cursor, match.range.first))
+                }
+                withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) {
+                    append(match.value)
+                }
+                cursor = match.range.last + 1
+            }
+            if (cursor < body.length) {
+                append(body.substring(cursor))
+            }
+        }
+    }
 
     Row(
         modifier = modifier
@@ -1397,44 +1543,71 @@ private fun CommentThreadItem(
         Spacer(modifier = Modifier.width(8.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (isReply)
-                    MaterialTheme.colorScheme.surfaceContainer
-                else
-                    MaterialTheme.colorScheme.surfaceContainerHigh
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isReply)
+                        MaterialTheme.colorScheme.surfaceContainer
+                    else
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = comment.author.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = TimeFormatters.relativeTimeVi(comment.createdAtEpochMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
-                            text = comment.author.displayName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = TimeFormatters.relativeTimeVi(comment.createdAtEpochMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = formattedBody,
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    Spacer(modifier = Modifier.height(1.dp))
-                    if (!comment.replyToName.isNullOrBlank()) {
-                        val mentionColor = MaterialTheme.colorScheme.primary
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) {
-                                    append("@${comment.replyToName} ")
+                }
+                if (canDelete) {
+                    Box(modifier = Modifier.padding(start = 2.dp)) {
+                        IconButton(
+                            onClick = { showCommentMenu = true },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Tuỳ chọn bình luận",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showCommentMenu,
+                            onDismissRequest = { showCommentMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Xoá bình luận", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showCommentMenu = false
+                                    onDeleteClick()
                                 }
-                                append(comment.text)
-                            },
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    } else {
-                        Text(
-                            text = comment.text,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                            )
+                        }
                     }
                 }
             }
